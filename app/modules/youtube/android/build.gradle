@@ -1,0 +1,28 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.sunaan.youtube'
+version = '1.0.0'
+
+android {
+  namespace "com.sunaan.youtube"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles 'proguard.pro'
+  }
+  compileOptions { coreLibraryDesugaringEnabled true }
+}
+
+dependencies {
+  implementation 'com.facebook.react:react-android'
+  // Built with a newer Kotlin than Expo's compiler can read, so it runs on Expo's copy instead.
+  implementation('com.github.teamnewpipe:NewPipeExtractor:v0.27.2') {
+    exclude group: 'org.jetbrains.kotlin'
+  }
+  coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
+}
+
+kotlin { compilerOptions { freeCompilerArgs.add('-Xskip-metadata-version-check') } }

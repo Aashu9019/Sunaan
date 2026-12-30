@@ -4,6 +4,7 @@ import { api, getJSON, timedFetch, conn } from './server';
 import { createStore } from './store';
 import type { Playlist, Track } from './types';
 import { toast } from './ui';
+import { songUrl } from './youtube';
 
 export const LIKED = '00000000-0000-4000-8000-00000000117e';
 const SONGS = `${FS.documentDirectory}songs/`;
@@ -53,7 +54,7 @@ export function download(t: Track) {
     for (let attempt = 0; attempt < 2; attempt++) {
       let stall: ReturnType<typeof setTimeout> | undefined;
       try {
-        const job = FS.createDownloadResumable(api(`/api/stream/${t.id}`), target, {}, (p) => {
+        const job = FS.createDownloadResumable(songUrl(t.id), target, {}, (p) => {
           if (p.totalBytesExpectedToWrite > 0) setProgress(t.id, p.totalBytesWritten / p.totalBytesExpectedToWrite);
           kick();
         });

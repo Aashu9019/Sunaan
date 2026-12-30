@@ -2,11 +2,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAudioPlaylist, requestNotificationPermissionsAsync, setAudioModeAsync, type AudioPlaylist, type AudioPlaylistStatus } from 'expo-audio';
 import { pushHistory } from './history';
 import { localUri } from './library';
-import { api, getJSON, timedFetch } from './server';
+import { getJSON } from './server';
 import { toast } from './ui';
 import { createStore } from './store';
 import { createSync } from './sync';
 import { artOf, type Track } from './types';
+import { keepRunning, prepareSongs, songProblem, songUrl } from './youtube';
 
 // Playback runs on expo-audio's native playlist: it keeps playing with the screen off,
 // moves to the next song by itself, and shows controls in the notification / lock screen.
@@ -56,7 +57,7 @@ let ignoreTrackChange = 0;
 let wanted = false; // should music be playing, as far as the listener is concerned
 let dead = false; // the native player hit an error and stopped for good
 
-const source = (t: Track) => ({ uri: localUri(t.id) ?? api(`/api/stream/${t.id}`) });
+const source = (t: Track) => ({ uri: localUri(t.id) ?? songUrl(t.id) });
 const meta = (t: Track) => ({ title: t.title, artist: t.artist, artworkUrl: artOf(t) });
 const loopMode = (r: string) => (r === 'one' ? 'single' : r === 'all' ? 'all' : 'none') as 'single' | 'all' | 'none';
 
@@ -91,6 +92,7 @@ let heals = 0;
 async function heal() {
   if (healing) return;
   healing = true;
+  let why: string | null = '';
   try {
     for (;;) {
       const { queue, index, time } = player.get();
@@ -99,15 +101,16 @@ async function heal() {
       if (healFor !== t.id) [healFor, heals] = [t.id, 0];
       if (++heals > 5) {
         player.set({ buffering: false, playing: false });
-        toast("Can't play this song");
+        toast(why || "Can't play this song");
+        keepRunning(false);
         if (!room && wanted && index < queue.length - 1) dispatch({ type: 'next' });
         return;
       }
       player.set({ buffering: true });
       if (!localUri(t.id)) {
-        const r = await timedFetch(api(`/api/stream/${t.id}`), { headers: { range: 'bytes=0-1' } }, 60000).catch(() => null);
+        why = await songProblem(t.id, 60000).catch(() => '');
         if (!dead) return; // another song was started meanwhile
-        if (!r?.ok) {
+        if (why !== null) {
           await new Promise((done) => setTimeout(done, 1500 * heals));
           continue;
         }
@@ -151,10 +154,9 @@ function skipNative(index: number) {
 // The native player fails silently, so ask the server about streamed songs and say why if it can't.
 function checkStream(t: Track) {
   if (localUri(t.id)) return;
-  timedFetch(api(`/api/stream/${t.id}`), { headers: { range: 'bytes=0-1' } }, 30000)
-    .then((r) => {
-      if (r.ok || player.get().queue[player.get().index]?.id !== t.id) return;
-      toast(r.status === 502 ? 'YouTube is blocking the server right now' : r.status === 401 ? 'Group key needed' : "Can't play this song");
+  songProblem(t.id, 30000)
+    .then((problem) => {
+      if (problem && player.get().queue[player.get().index]?.id === t.id) toast(problem);
     })
     .catch(() => {});
 }
@@ -164,7 +166,7 @@ function checkStream(t: Track) {
 function prepareNext(again = true) {
   const { queue, index } = player.get();
   const next = queue.slice(index + 1, index + 3).filter((t) => !localUri(t.id));
-  if (next.length) fetch(api(`/api/prepare?ids=${next.map((t) => t.id).join(',')}`)).catch(() => {});
+  if (next.length) prepareSongs(next.map((t) => t.id));
   else if (again && !room && index === queue.length - 1) void extendQueue().then((ok) => ok && prepareNext(false));
 }
 
@@ -189,6 +191,7 @@ function appendNative(tracks: Track[]) {
 let fakeEndFor = '';
 function onStatus(s: AudioPlaylistStatus & { error?: { message?: string } | null }) {
   const { queue, index } = player.get();
+  keepRunning(s.playing || (wanted && (s.isBuffering || Boolean(s.error))) || Boolean(room && !room.paused));
   if (s.error) {
     dead = true;
     return void heal();
