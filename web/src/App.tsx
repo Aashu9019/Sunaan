@@ -39,7 +39,7 @@ export default function App() {
     const fromUrl = new URLSearchParams(location.search).get('room');
     const name = localStorage.getItem('groove:name');
     if (fromUrl) {
-      history.replaceState(null, '', '/');
+      history.replaceState(null, '', import.meta.env.BASE_URL);
       setTab('room');
       if (name) joinRoom(fromUrl, name);
       else sessionStorage.setItem('groove:pendingRoom', fromUrl);
@@ -126,7 +126,7 @@ function Lock() {
           else setBad(true);
         }}
       >
-        <img src="/icon.svg" width={64} height={64} alt="" />
+        <img src={`${import.meta.env.BASE_URL}icon.svg`} width={64} height={64} alt="" />
         <input
           className={`field${bad ? ' bad' : ''}`}
           type="password"

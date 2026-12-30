@@ -6,7 +6,8 @@
     "dev": "concurrently -n server,web -c yellow,cyan \"npm run dev --prefix server\" \"npm run dev --prefix web\"",
     "build": "npm run build --prefix web",
     "start": "npm start --prefix server",
-    "share": "npm run build && node scripts/share.mjs"
+    "share": "npm run build && node scripts/share.mjs",
+    "portfolio": "node scripts/portfolio.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"

@@ -7,19 +7,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import youtubedl from 'youtube-dl-exec';
+import bundledYtdlp from 'youtube-dl-exec';
 import pg from 'pg';
 import { Innertube } from 'youtubei.js';
 
 const PORT = Number(process.env.PORT) || 4747;
 const GROUP_KEY = process.env.GROUP_KEY || '';
+// On the VPS yt-dlp is installed (and updated daily) outside node_modules; see deploy/.
+const youtubedl = process.env.YTDLP_PATH ? bundledYtdlp.create(process.env.YTDLP_PATH) : bundledYtdlp;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[\w-]{11}$/;
+
+// A proof-of-origin token helper (deploy/compose.yml) lets songs load without any YouTube account.
+// With it, cookies are only a fallback, so they are rarely used and rarely rotated.
+const POT_URL = process.env.POT_URL || '';
+const clientArgs = (clients) => [`youtube:player_client=${clients}`, ...(POT_URL ? [`youtubepot-bgutilhttp:base_url=${POT_URL}`] : [])];
 
 // Render's IPs often get YouTube's "confirm you're not a bot" wall; exported cookies fix it.
 // Several player clients: when YouTube challenges one (common on cloud IPs), yt-dlp falls back to the next.
 const ytOpts = {
-  extractorArgs: `youtube:player_client=${process.env.YTDLP_CLIENTS || 'default,tv,web_safari'}`,
+  extractorArgs: clientArgs(process.env.YTDLP_CLIENTS || 'default,tv,web_safari'),
   // Newer YouTube player JS must be solved to unlock full audio formats; node is already here.
   jsRuntimes: `node:${process.execPath}`,
 };
@@ -73,6 +80,21 @@ app.use('/api', (req, res, next) => {
   });
   next();
 });
+// The website lives on another origin (the portfolio). It sends the token in the URL, never cookies.
+const WEB_ORIGINS = (process.env.WEB_ORIGINS || 'https://aashutoshbhattarai.com.np').split(',').map((s) => s.trim());
+app.use('/api', (req, res, next) => {
+  if (WEB_ORIGINS.includes(req.headers.origin)) {
+    res.setHeader('access-control-allow-origin', req.headers.origin);
+    res.setHeader('vary', 'origin');
+    if (req.method === 'OPTIONS') {
+      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE');
+      res.setHeader('access-control-allow-headers', 'content-type, range');
+      res.setHeader('access-control-max-age', '86400');
+      return res.sendStatus(204);
+    }
+  }
+  next();
+});
 const http = createServer(app);
 const io = new Server(http, { cors: { origin: true } });
 
@@ -84,17 +106,27 @@ const TOKEN = GROUP_KEY ? crypto.createHash('sha256').update(`groove:${GROUP_KEY
 const cookieKey = (header = '') => decodeURIComponent(/(?:^|;\s*)gk=([^;]*)/.exec(header)?.[1] || '');
 const allowed = (cookie, token) => !GROUP_KEY || cookieKey(cookie) === GROUP_KEY || token === TOKEN;
 
+// Wrong keys are limited per address, because the page is public now.
+const misses = new Map(); // ip -> { n, at }
 app.post('/api/unlock', (req, res) => {
+  const ip = req.headers['cf-connecting-ip'] || req.socket.remoteAddress;
+  const m = misses.get(ip);
+  if (m && Date.now() - m.at > 15 * 60e3) misses.delete(ip);
+  else if (m?.n >= 10) return res.sendStatus(429);
   // phones auto-capitalise and add spaces; compare loosely
   const norm = (s) => String(s || '').trim().toLowerCase();
-  if (GROUP_KEY && norm(req.body?.key) !== norm(GROUP_KEY)) return res.sendStatus(401);
+  if (GROUP_KEY && norm(req.body?.key) !== norm(GROUP_KEY)) {
+    if (misses.size > 5000) misses.clear();
+    misses.set(ip, { n: (misses.get(ip)?.n || 0) + 1, at: Date.now() });
+    return res.sendStatus(401);
+  }
   res.setHeader('set-cookie', `gk=${encodeURIComponent(GROUP_KEY)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`);
   res.json({ token: TOKEN });
 });
 
 app.get('/api/health', (_req, res) => res.send('ok'));
 // Cookie diagnostics without exposing any values: how many were read and whether they look signed in.
-app.get('/api/cookies', (_req, res) => res.json(cookieInfo));
+app.get('/api/cookies', (_req, res) => res.json({ ...cookieInfo, pot: Boolean(POT_URL), cached: cache.size, pausedUntil: pausedUntil > Date.now() ? new Date(pausedUntil).toISOString() : null }));
 
 // ---------- Where is the music server right now? ----------
 // The PC's tunnel link changes on restart. The PC reports its link here (on Render, kept in Neon),
@@ -170,7 +202,8 @@ async function saveCookies() {
   await kvSet('yt_cookies', text);
 }
 // Use the session every few hours even when nobody listens, so it stays fresh and gets rotated.
-setInterval(() => viaYtdlp('jNQXAC9IVRw').catch(() => {}), 4 * 3600e3);
+// Goes through the queue: two yt-dlp runs at once would overwrite each other's cookie file.
+if (ytOpts.cookies) setInterval(() => resolveUrl('jNQXAC9IVRw', false).catch(() => {}), 4 * 3600e3);
 
 const needDb = (req, res, next) => (pool ? next() : req.method === 'GET' ? res.json([]) : res.status(503).json({ error: 'DATABASE_URL not set' }));
 
@@ -330,14 +363,14 @@ app.get('/api/search', async (req, res) => {
 // Direct googlevideo URLs expire after ~6h and are tied to this server's IP,
 // so we resolve once, cache, and proxy the bytes (with Range support for seeking).
 async function viaYtdlp(id, clients) {
-  try {
-    return await ytdlpUrl(id, clients);
-  } finally {
-    saveCookies().catch(() => {});
-  }
+  const url = await ytdlpUrl(id, clients);
+  // Only after a success. When YouTube drops a session yt-dlp writes back a signed-out jar, and
+  // saving that replaced the good copy, so every restart began with dead cookies.
+  saveCookies().catch(() => {});
+  return url;
 }
 
-async function ytdlpUrl(id, clients) {
+async function ytdlpUrl(id, clients, useCookies = true) {
   const out = await youtubedl(`https://www.youtube.com/watch?v=${id}`, {
     getUrl: true,
     format: 'bestaudio[ext=m4a]/bestaudio',
@@ -345,7 +378,8 @@ async function ytdlpUrl(id, clients) {
     noWarnings: true,
     ...ytOpts,
     ...(!ytOpts.cookies && fs.existsSync(cookieFile) ? { cookies: cookieFile } : {}),
-    ...(clients ? { extractorArgs: `youtube:player_client=${clients}` } : {}),
+    ...(clients ? { extractorArgs: clientArgs(clients) } : {}),
+    ...(useCookies ? {} : { cookies: undefined }),
   });
   return String(out).trim().split('\n')[0];
 }
@@ -354,11 +388,18 @@ async function ytdlpUrl(id, clients) {
 // is the one method that returns full songs. Kept as a list so more can be added.
 // Each YouTube client is challenged differently, especially on cloud IPs, so try a few in turn.
 const METHODS = [
+  ...(POT_URL ? [['no account', (id) => ytdlpUrl(id, 'default,mweb', false)]] : []),
   ['yt-dlp', (id) => viaYtdlp(id)],
   ...['web', 'mweb', 'web_creator', 'tv_simply', 'web_embedded'].map((c) => [`yt-dlp ${c}`, (id) => viaYtdlp(id, c)]),
 ];
 
+// When YouTube blocks this server, asking again and again makes the block last longer. After three
+// songs in a row fail with the bot check, stop asking for ten minutes. Cached songs still play.
+let blocked = 0;
+let pausedUntil = 0;
+
 async function findUrl(id) {
+  if (Date.now() < pausedUntil) throw new Error('YouTube is blocking the server, paused for a few minutes');
   const errors = [];
   for (const [name, get] of METHODS) {
     try {
@@ -366,12 +407,18 @@ async function findUrl(id) {
       const probe = await fetch(url, { headers: { range: 'bytes=1048576-1048577' } });
       if (probe.ok || probe.status === 416) {
         cookieInfo.lastOk = new Date().toISOString();
+        blocked = 0;
         return url; // 416 = song under 1MB
       }
       errors.push(`${name}: HTTP ${probe.status}`);
     } catch (e) {
       errors.push(`${name}: ${String(e.stderr || e.message).split('\n').filter(Boolean).pop()?.slice(0, 160)}`);
     }
+  }
+  if (errors.some((e) => /not a bot|HTTP 429|Too Many Requests/i.test(e)) && ++blocked >= 3) {
+    blocked = 0;
+    pausedUntil = Date.now() + 10 * 60e3;
+    console.error('YouTube bot check on 3 songs in a row, pausing 10 minutes');
   }
   throw new Error(errors.join(' | '));
 }
@@ -413,7 +460,7 @@ function resolveUrl(id, urgent = true) {
 // Warm up songs that will play soon (next in queue), so pressing next starts at once.
 app.get('/api/prepare', (req, res) => {
   const ids = String(req.query.ids || '').split(',').filter((x) => /^[\w-]{11}$/.test(x)).slice(0, 3);
-  ids.forEach((id) => resolveUrl(id, false).catch(() => {}));
+  ids.filter((id) => !cache.has(id)).forEach((id) => resolveUrl(id, false).then(() => keep(id)).catch(() => {}));
   res.sendStatus(204);
 });
 
@@ -443,6 +490,61 @@ async function upstream(id, start, end) {
   return up;
 }
 
+// ---------- Songs kept on disk ----------
+// Set CACHE_DIR to keep played songs, so each one is asked from YouTube once and replays start at
+// once. Oldest-played songs go first when CACHE_MB is full. Off on Render, whose disk is wiped.
+const CACHE_DIR = process.env.CACHE_DIR ? path.resolve(process.env.CACHE_DIR) : '';
+const CACHE_MB = Number(process.env.CACHE_MB) || 8000;
+const cache = new Map(); // id -> { bytes, at }
+const filling = new Set();
+const cachePath = (id) => path.join(CACHE_DIR, `${id}.audio`);
+if (CACHE_DIR) {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  for (const f of fs.readdirSync(CACHE_DIR)) {
+    const id = f.slice(0, 11);
+    const st = fs.statSync(path.join(CACHE_DIR, f));
+    if (f === `${id}.audio`) cache.set(id, { bytes: st.size, at: st.mtimeMs });
+    else if (f === `${id}.part`) fs.unlinkSync(path.join(CACHE_DIR, f)); // left by a restart
+  }
+}
+
+async function keep(id) {
+  if (!CACHE_DIR || cache.has(id) || filling.has(id)) return;
+  filling.add(id);
+  const part = path.join(CACHE_DIR, `${id}.part`);
+  let file;
+  try {
+    file = await fs.promises.open(part, 'w');
+    let total = 0;
+    let start = 0;
+    do {
+      const up = await upstream(id, start, start + CHUNK - 1);
+      total = totalOf(up);
+      const buf = Buffer.from(await up.arrayBuffer());
+      if (!total || !buf.length) throw new Error('unknown length');
+      await file.write(buf);
+      start += buf.length;
+    } while (start < total);
+    await file.close();
+    file = null;
+    await fs.promises.rename(part, cachePath(id));
+    cache.set(id, { bytes: total, at: Date.now() });
+    let sum = [...cache.values()].reduce((n, c) => n + c.bytes, 0);
+    for (const [old, c] of [...cache].sort((a, b) => a[1].at - b[1].at)) {
+      if (sum <= CACHE_MB * 1e6 || old === id) break;
+      await fs.promises.unlink(cachePath(old)).catch(() => {});
+      cache.delete(old);
+      sum -= c.bytes;
+    }
+  } catch (e) {
+    console.error('keep failed:', id, e.message);
+    await file?.close().catch(() => {});
+    await fs.promises.unlink(part).catch(() => {});
+  } finally {
+    filling.delete(id);
+  }
+}
+
 // Diagnostics (group key required): how long each YouTube client takes for one song.
 app.get('/api/probe/:id', async (req, res) => {
   const out = {};
@@ -465,6 +567,18 @@ app.get('/api/stream/:id', async (req, res) => {
   res.on('close', () => (closed = true)); // req 'close' fires once the request is read, not on disconnect
   res.setHeader('accept-ranges', 'bytes');
   res.setHeader('cache-control', 'no-store');
+  const kept = cache.get(id);
+  if (kept) {
+    kept.at = Date.now();
+    fs.utimes(cachePath(id), new Date(), new Date(), () => {});
+    res.type('audio/mp4');
+    return res.sendFile(cachePath(id), { cacheControl: false, dotfiles: 'allow' }, (e) => {
+      if (e && !res.headersSent) {
+        cache.delete(id); // file vanished; the next try streams it
+        res.sendStatus(502);
+      }
+    });
+  }
   try {
     const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     if (m) {
@@ -472,6 +586,7 @@ app.get('/api/stream/:id', async (req, res) => {
       const start = Number(m[1]);
       const end = m[2] ? Math.min(Number(m[2]), start + CHUNK - 1) : start + CHUNK - 1;
       const up = await upstream(id, start, end);
+      keep(id);
       res.status(206);
       for (const h of ['content-type', 'content-length', 'content-range']) {
         const v = up.headers.get(h);

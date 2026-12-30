@@ -16,7 +16,7 @@ export default function Room() {
   }
 
   async function share() {
-    const url = `${location.origin}/?room=${code}`;
+    const url = `${location.origin}${import.meta.env.BASE_URL}?room=${code}`;
     if (navigator.share) await navigator.share({ title: 'Sunaan', url }).catch(() => {});
     else {
       await navigator.clipboard?.writeText(url);

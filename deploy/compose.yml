@@ -1,0 +1,96 @@
+# Side projects on one VPS. Nothing here opens a port: the tunnel dials out to Cloudflare, so it
+# cannot clash with sites already on the machine. Every service has a memory and CPU cap, so none
+# of them can slow the others down. Steps are in README.md.
+name: side
+
+x-small: &small
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+
+services:
+  tunnel:
+    <<: *small
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set it in .env}
+    mem_limit: 128m
+
+  sunaan:
+    <<: *small
+    profiles: [sunaan]
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    environment:
+      GROUP_KEY: ${GROUP_KEY:?set it in .env}
+      DATABASE_URL: ${DATABASE_URL:-}
+      YTDLP_COOKIES: ${YTDLP_COOKIES:-}
+      POT_URL: http://pot:4416
+      CACHE_MB: ${CACHE_MB:-8000}
+    volumes: ["songs:/data/songs"]
+    depends_on: [pot]
+    mem_limit: 700m
+    cpus: 1
+
+  pot:
+    <<: *small
+    profiles: [sunaan]
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    mem_limit: 300m
+    cpus: 0.5
+
+  juwa:
+    <<: *small
+    profiles: [games]
+    build:
+      context: ./src/juwaa/server
+      dockerfile_inline: |
+        FROM node:22-bookworm-slim
+        WORKDIR /srv
+        COPY package*.json ./
+        RUN npm ci --omit=dev
+        COPY *.js ./
+        USER node
+        CMD ["node", "index.js"]
+    environment: { PORT: 8787 }
+    mem_limit: 160m
+    cpus: 0.5
+
+  kudaan:
+    <<: *small
+    profiles: [games]
+    image: node:22-bookworm-slim
+    user: node
+    working_dir: /srv
+    command: node server.js
+    volumes: ["./src/Rightrightright:/srv:ro"]
+    environment:
+      PORT: 8000
+      CF_TURN_KEY_ID: ${CF_TURN_KEY_ID:-}
+      CF_TURN_TOKEN: ${CF_TURN_TOKEN:-}
+    mem_limit: 160m
+    cpus: 0.5
+
+  khelaan:
+    <<: *small
+    profiles: [games]
+    build:
+      context: ./src/khelaan
+      dockerfile_inline: |
+        FROM node:22.16-bookworm
+        WORKDIR /srv
+        COPY . .
+        RUN npx -y pnpm@9.12.0 install --frozen-lockfile --prod --filter "@khelaan/relay..."
+        USER node
+        WORKDIR /srv/apps/relay
+        CMD ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      PORT: 8787
+      PAD_BASE_URL: https://aashutoshbhattarai.com.np/khelaan/pad/?j={code}
+    mem_limit: 256m
+    cpus: 0.5
+
+volumes:
+  songs:
