@@ -124,7 +124,7 @@ export function removePlaylist(id: string) {
 }
 
 export function useLiked(id: string) {
-  return library.use().playlists.find((p) => p.id === LIKED)?.tracks.some((t) => t.id === id) ?? false;
+  return library.pick((s) => s.playlists.find((p) => p.id === LIKED)?.tracks.some((t) => t.id === id) ?? false);
 }
 
 export function toggleLike(t: Track) {

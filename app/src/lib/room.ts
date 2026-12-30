@@ -8,12 +8,14 @@ export const roomStore = createStore({ code: null as string | null, members: [] 
 
 let socket: Socket | null = null;
 let offset = 0; // serverTime - localTime
+let trusted = { rtt: Infinity, at: 0 };
 let clockTimer: ReturnType<typeof setInterval> | undefined;
 const serverNow = () => Date.now() + offset;
 
 // NTP-style: keep the sample with the lowest round trip.
 async function syncClock(s: Socket) {
   let best = Infinity;
+  let found = offset;
   for (let i = 0; i < 10; i++) {
     const t0 = Date.now();
     const server: number = await s.timeout(3000).emitWithAck('time').catch(() => NaN);
@@ -21,9 +23,14 @@ async function syncClock(s: Socket) {
     if (Number.isNaN(server)) continue;
     if (t1 - t0 < best) {
       best = t1 - t0;
-      offset = server + (t1 - t0) / 2 - t1;
+      found = server + (t1 - t0) / 2 - t1;
     }
   }
+  // A round taken on a bad connection must not move a clock that was measured on a good one.
+  if (best > trusted.rtt + 40 && Date.now() - trusted.at < 5 * 60e3) return;
+  if (best === Infinity) return;
+  offset = found;
+  trusted = { rtt: best, at: Date.now() };
 }
 
 export function randomCode() {
@@ -42,6 +49,7 @@ export function joinRoom(code: string, name: string) {
   AsyncStorage.setItem('sunaan:room', code).catch(() => {});
 
   s.on('connect', async () => {
+    trusted = { rtt: Infinity, at: 0 };
     await syncClock(s);
     const { queue, index, time } = player.get();
     s.emit('join', { code, name, seed: { queue, index, position: time } });

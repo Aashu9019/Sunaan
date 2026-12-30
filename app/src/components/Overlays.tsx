@@ -47,7 +47,7 @@ export function AskModal() {
 // ---------- song menu ----------
 
 export function ActionSheet() {
-  const { sheet } = ui.use();
+  const sheet = ui.pick((s) => s.sheet);
   const { playlists, downloads, progress } = library.use();
   const liked = useLiked(sheet?.track.id ?? '');
   const [picking, setPicking] = useState(false);
@@ -72,7 +72,7 @@ export function ActionSheet() {
 
   return (
     <View style={StyleSheet.absoluteFill}>
-      <Animated.View entering={FadeIn} exiting={FadeOut} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.45)' }]}>
+      <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(140)} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.45)' }]}>
         <Pressable style={{ flex: 1 }} onPress={close} />
       </Animated.View>
       <Animated.View entering={SlideInDown.duration(240)} exiting={SlideOutDown.duration(200)} style={[st.sheetWrap, { paddingBottom: insets.bottom + 10 }]}>
@@ -127,7 +127,7 @@ export function ActionSheet() {
 }
 
 export function Toast() {
-  const { toast: msg } = ui.use();
+  const msg = ui.pick((s) => s.toast);
   const insets = useSafeAreaInsets();
   if (!msg) return null;
   return (

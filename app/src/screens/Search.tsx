@@ -1,10 +1,9 @@
 import type React from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import TrackRow from '../components/TrackRow';
-import { Glass, Icon, IconBtn, Skeleton, Tap } from '../components/ui';
+import { Glass, Icon, IconBtn, Pulse, Skeleton, Tap } from '../components/ui';
 import { dispatch } from '../lib/player';
 import { getJSON } from '../lib/server';
 import type { Track } from '../lib/types';
@@ -65,6 +64,14 @@ export default function Search() {
     input.current?.blur();
   };
 
+  const latest = useRef((_: number) => {});
+  latest.current = (index) => {
+    input.current?.blur();
+    remember(q);
+    dispatch({ type: 'setQueue', queue: results.slice(index), index: 0 });
+  };
+  const onPlay = useCallback((i: number) => latest.current(i), []);
+
   return (
     <View style={{ flex: 1 }}>
       <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
@@ -87,11 +94,11 @@ export default function Search() {
             selectionColor={c.accent}
           />
           {q.length > 0 && <IconBtn name="close" size={18} onPress={() => setQ('')} />}
-          {loading && <Animated.View entering={FadeIn} style={st.busy} />}
+          {loading && <View style={st.busy} />}
         </Glass>
 
         {focused && q.trim().length > 0 && suggestions.length > 0 && (
-          <Animated.View entering={FadeInDown.duration(240)}>
+          <View>
             <Glass radius={18} style={{ marginTop: 8, padding: 6 }}>
               {suggestions.map((x) => (
                 <Tap key={x} scale={0.98} style={st.suggest} onPress={() => pick(x)}>
@@ -101,7 +108,7 @@ export default function Search() {
                 </Tap>
               ))}
             </Glass>
-          </Animated.View>
+          </View>
         )}
 
         {!q.trim() && recent.length > 0 && (
@@ -118,7 +125,7 @@ export default function Search() {
       </View>
 
       {loading && !results.length ? (
-        <View style={{ paddingHorizontal: 16, marginTop: 12 }}>
+        <Pulse style={{ paddingHorizontal: 16, marginTop: 12 }}>
           {Array.from({ length: 8 }, (_, i) => (
             <View key={i} style={{ flexDirection: 'row', gap: 12, paddingVertical: 7, alignItems: 'center' }}>
               <Skeleton w={50} h={50} radius={10} />
@@ -128,23 +135,20 @@ export default function Search() {
               </View>
             </View>
           ))}
-        </View>
+        </Pulse>
       ) : (
         <FlatList
           data={q.trim().length >= 2 ? results : []}
           keyExtractor={(t) => t.id}
+          initialNumToRender={8}
+          maxToRenderPerBatch={8}
+          windowSize={7}
+          removeClippedSubviews
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 190 }}
           style={{ opacity: loading ? 0.55 : 1 }}
           renderItem={({ item, index }) => (
-            <TrackRow
-              track={item}
-              i={index}
-              onPlay={() => {
-                remember(q);
-                dispatch({ type: 'setQueue', queue: results.slice(index), index: 0 });
-              }}
-            />
+            <TrackRow track={item} i={index} onPlay={onPlay} />
           )}
         />
       )}

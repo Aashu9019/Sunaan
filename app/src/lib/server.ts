@@ -1,8 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createStore } from './store';
 
-// The music server runs on Render. Its free plan sleeps when idle and takes ~a minute to wake.
-export const LOOKUP = 'https://groove-0flt.onrender.com';
+// First one that answers wins. The VPS is always awake, so it gets a short wait; Render's free plan
+// sleeps when idle and takes ~a minute to wake, so it is the patient fallback.
+const SERVERS = [
+  { base: 'https://sunaan-api.aashutoshbhattarai.com.np', wait: 6000 },
+  { base: 'https://groove-0flt.onrender.com', wait: 75000 },
+];
+export const WEB = 'https://aashutoshbhattarai.com.np/sunaan';
 
 type Status = 'init' | 'finding' | 'ok' | 'offline' | 'locked';
 export const conn = createStore({ base: '', token: '', status: 'init' as Status });
@@ -28,9 +33,9 @@ export async function getJSON<T>(path: string, fallback: T, ms = 10000): Promise
   }
 }
 
-const healthy = (base: string) =>
-  timedFetch(`${base}/api/health`, {}, 75000)
-    .then((r) => r.ok)
+const healthy = (base: string, wait: number) =>
+  timedFetch(`${base}/api/health`, {}, wait)
+    .then(async (r) => r.ok && (await r.text()) === 'ok')
     .catch(() => false);
 
 export async function initServer() {
@@ -45,9 +50,10 @@ export function connect() {
 }
 
 async function doConnect() {
-  const base = LOOKUP;
   conn.set({ status: 'finding' });
-  if (!(await healthy(base))) return conn.set({ status: 'offline' });
+  let base = '';
+  for (const s of SERVERS) if (!base && (await healthy(s.base, s.wait))) base = s.base;
+  if (!base) return conn.set({ status: 'offline' });
   await AsyncStorage.setItem('sunaan:base', base);
   conn.set({ base });
   const me = await timedFetch(api('/api/me'), {}, 30000).catch(() => null);

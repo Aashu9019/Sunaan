@@ -1,21 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Image } from 'expo-image';
 import * as NavigationBar from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { Easing, FadeIn, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionSheet, AskModal, Toast } from './src/components/Overlays';
 import { FullPlayer, MiniPlayer } from './src/components/Player';
-import { Glass, Icon, Tap, type IconName } from './src/components/ui';
+import { Backdrop, Glass, Icon, Tap, type IconName } from './src/components/ui';
 import { loadHistory } from './src/lib/history';
 import { loadLibrary } from './src/lib/library';
 import { initPlayer, player } from './src/lib/player';
 import { joinRoom, roomStore } from './src/lib/room';
 import { conn, connect, initServer, unlock } from './src/lib/server';
-import { artOf } from './src/lib/types';
 import { tick, ui } from './src/lib/ui';
 import Home from './src/screens/Home';
 import Library from './src/screens/Library';
@@ -29,6 +27,9 @@ const TABS: { id: 'home' | 'search' | 'library' | 'room'; icon: IconName; on: Ic
   { id: 'library', icon: 'library-outline', on: 'library' },
   { id: 'room', icon: 'people-outline', on: 'people' },
 ];
+
+// Created once, so switching tabs never re-renders the screens themselves.
+const SCREENS = { home: <Home />, search: <Search />, library: <Library />, room: <Room /> };
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -55,13 +56,24 @@ export default function App() {
 
 function Shell() {
   const { status } = conn.use();
+  useEffect(() => {
+    // Back closes what is on top first, then returns to Home, then leaves the app.
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const { sheet, playerOpen, tab } = ui.get();
+      if (sheet) ui.set({ sheet: null });
+      else if (playerOpen) ui.set({ playerOpen: false });
+      else if (tab !== 'home') ui.set({ tab: 'home' });
+      else return false;
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
   if (status === 'locked') return <Lock />;
   return (
     <View style={{ flex: 1 }}>
       <Ambient />
       <Screens />
-      {(status === 'finding' || status === 'offline') && <Banner status={status} />}
-      <Dock />
+      <Dock status={status} />
       <FullPlayer />
       <ActionSheet />
       <AskModal />
@@ -72,55 +84,52 @@ function Shell() {
 
 // Blurred artwork of the current song behind everything, so the glass has colour.
 function Ambient() {
-  const { queue, index } = player.use();
-  const t = queue[index];
-  return (
-    <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      {t && <Image source={artOf(t)} style={[StyleSheet.absoluteFill, { opacity: 0.5 }]} blurRadius={70} contentFit="cover" transition={900} />}
-      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(7,7,10,0.6)' }]} />
-    </View>
-  );
+  const t = player.pick((s) => s.queue[s.index]);
+  return t ? <Backdrop track={t} dim={0.78} /> : null;
 }
 
 // All tabs stay mounted (keeps scroll position and search results); hidden ones use display:none
-// so Android never routes touches or scrolls to them.
+// so Android never routes touches or scrolls to them. A tab is first built when you open it.
 function Screens() {
-  const { tab } = ui.use();
+  const tab = ui.pick((s) => s.tab);
   const insets = useSafeAreaInsets();
-  const screens = { home: <Home />, search: <Search />, library: <Library />, room: <Room /> };
+  const seen = useRef(new Set<string>()).current;
+  seen.add(tab);
   return (
     <View style={{ flex: 1, paddingTop: insets.top }}>
       {TABS.map(({ id }) => (
         <View key={id} style={[{ flex: 1 }, tab !== id && st.hidden]}>
-          {screens[id]}
+          {seen.has(id) && SCREENS[id]}
         </View>
       ))}
     </View>
   );
 }
 
-function Dock() {
-  const { tab } = ui.use();
-  const { code } = roomStore.use();
+function Dock({ status }: { status: string }) {
+  const tab = ui.pick((s) => s.tab);
+  const code = roomStore.pick((s) => s.code);
   const insets = useSafeAreaInsets();
   const [w, setW] = useState(0);
   const i = TABS.findIndex((x) => x.id === tab);
   const x = useSharedValue(0);
   useEffect(() => {
-    x.value = withTiming((i * (w - 16)) / 4, { duration: 220, easing: Easing.out(Easing.cubic) });
+    x.value = withTiming((i * w) / 4, { duration: 220, easing: Easing.out(Easing.cubic) });
   }, [i, w]);
   const pill = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
 
   return (
     <View style={[st.dock, { bottom: Math.max(insets.bottom, 12) + 8 }]} pointerEvents="box-none">
+      {(status === 'finding' || status === 'offline') && <Banner status={status} />}
       <MiniPlayer />
       <Glass strong radius={31} style={st.tabs}>
         <View style={{ flex: 1, flexDirection: 'row' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
-          {w > 0 && <Animated.View style={[st.pill, { width: (w - 16) / 4 }, pill]} />}
+          {w > 0 && <Animated.View style={[st.pill, { width: w / 4 }, pill]} />}
           {TABS.map((x) => (
             <Tap
               key={x.id}
-              scale={0.85}
+              scale={0.88}
+              label={x.id}
               style={st.tab}
               onPress={() => {
                 tick();
@@ -138,9 +147,8 @@ function Dock() {
 }
 
 function Banner({ status }: { status: 'finding' | 'offline' }) {
-  const insets = useSafeAreaInsets();
   return (
-    <Animated.View entering={FadeIn} style={[st.banner, { top: insets.top + 8 }]}>
+    <Animated.View entering={FadeIn} style={st.banner}>
       <Tap onPress={() => status === 'offline' && connect()}>
         <Glass strong radius={99} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
           {status === 'finding' ? <ActivityIndicator size="small" color={c.accent} /> : <Icon name="cloud-offline-outline" size={16} color={c.muted} />}
@@ -193,7 +201,7 @@ const st = StyleSheet.create({
   tab: { flex: 1, height: 46, alignItems: 'center', justifyContent: 'center' },
   pill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 99, backgroundColor: 'rgba(255,255,255,0.13)' },
   badge: { position: 'absolute', top: 10, right: '30%', width: 8, height: 8, borderRadius: 4, backgroundColor: c.accent },
-  banner: { position: 'absolute', alignSelf: 'center', zIndex: 30 },
+  banner: { alignSelf: 'center' },
   field: { width: '100%', height: 50, borderRadius: 14, paddingHorizontal: 15, color: c.text, fontSize: 16, backgroundColor: c.fill, borderWidth: 1, borderColor: 'transparent' },
   enter: { width: '100%', height: 48, borderRadius: 99, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
 });

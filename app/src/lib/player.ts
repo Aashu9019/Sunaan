@@ -5,6 +5,7 @@ import { localUri } from './library';
 import { api, getJSON, timedFetch } from './server';
 import { toast } from './ui';
 import { createStore } from './store';
+import { createSync } from './sync';
 import { artOf, type Track } from './types';
 
 // Playback runs on expo-audio's native playlist: it keeps playing with the screen off,
@@ -52,26 +53,87 @@ let pl: AudioPlaylist;
 let nativeIds: string[] = []; // what the native playlist currently holds
 let lockScreenOn = false;
 let ignoreTrackChange = 0;
+let wanted = false; // should music be playing, as far as the listener is concerned
+let dead = false; // the native player hit an error and stopped for good
 
 const source = (t: Track) => ({ uri: localUri(t.id) ?? api(`/api/stream/${t.id}`) });
 const meta = (t: Track) => ({ title: t.title, artist: t.artist, artworkUrl: artOf(t) });
 const loopMode = (r: string) => (r === 'one' ? 'single' : r === 'all' ? 'all' : 'none') as 'single' | 'all' | 'none';
 
+// Used by the volume control where the phone's own volume is not available.
+export const appVolume = { get: () => pl?.volume ?? 1, set: (v: number) => void (pl.volume = v) };
+
 export async function initPlayer() {
   await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'doNotMix' });
   requestNotificationPermissionsAsync().catch(() => {}); // Android 13+: needed for the media notification
-  pl = createAudioPlaylist({ sources: [], updateInterval: 500, loop: 'none' });
-  pl.addListener('playlistStatusUpdate', onStatus);
-  pl.addListener('trackChanged', ({ currentIndex }) => onTrackChanged(currentIndex));
+  build([]);
   const [[, repeat], [, autoplay]] = await AsyncStorage.multiGet(['sunaan:repeat', 'sunaan:autoplay']);
   player.set({ repeat: (repeat as 'off' | 'all' | 'one') || 'off', autoplay: autoplay !== 'off' });
   pl.loop = loopMode(player.get().repeat);
 }
 
+function build(queue: Track[]) {
+  const volume = pl?.volume;
+  pl?.destroy();
+  pl = createAudioPlaylist({ sources: queue.map(source), updateInterval: 500, loop: loopMode(player.get().repeat) });
+  if (volume != null) pl.volume = volume;
+  pl.addListener('playlistStatusUpdate', onStatus);
+  pl.addListener('trackChanged', ({ currentIndex }) => onTrackChanged(currentIndex));
+  lockScreenOn = false;
+  dead = false;
+}
+
+// After any stream error (slow server, lost signal) the native player goes idle and ignores every
+// later song, so replace it: wait until the server really has the song, then carry on where it stopped.
+let healing = false;
+let healFor = '';
+let heals = 0;
+async function heal() {
+  if (healing) return;
+  healing = true;
+  try {
+    for (;;) {
+      const { queue, index, time } = player.get();
+      const t = queue[index];
+      if (!t || !dead) return;
+      if (healFor !== t.id) [healFor, heals] = [t.id, 0];
+      if (++heals > 5) {
+        player.set({ buffering: false, playing: false });
+        toast("Can't play this song");
+        if (!room && wanted && index < queue.length - 1) dispatch({ type: 'next' });
+        return;
+      }
+      player.set({ buffering: true });
+      if (!localUri(t.id)) {
+        const r = await timedFetch(api(`/api/stream/${t.id}`), { headers: { range: 'bytes=0-1' } }, 60000).catch(() => null);
+        if (!dead) return; // another song was started meanwhile
+        if (!r?.ok) {
+          await new Promise((done) => setTimeout(done, 1500 * heals));
+          continue;
+        }
+      }
+      if (player.get().queue[player.get().index]?.id !== t.id) continue;
+      loadNative(queue, index);
+      if (room) {
+        phase = '';
+        return void syncRoom();
+      }
+      await pl.seekTo(time);
+      if (wanted) pl.play();
+      return;
+    }
+  } finally {
+    healing = false;
+  }
+}
+
 function loadNative(queue: Track[], index: number) {
   ignoreTrackChange++;
-  pl.clear();
-  queue.forEach((t) => pl.add(source(t)));
+  if (dead) build(queue);
+  else {
+    pl.clear();
+    queue.forEach((t) => pl.add(source(t)));
+  }
   nativeIds = queue.map((t) => t.id);
   if (index > 0) pl.skipTo(index);
   setTimeout(() => ignoreTrackChange--, 300);
@@ -79,6 +141,7 @@ function loadNative(queue: Track[], index: number) {
 }
 
 function skipNative(index: number) {
+  if (dead) return loadNative(player.get().queue, index);
   ignoreTrackChange++;
   pl.skipTo(index);
   setTimeout(() => ignoreTrackChange--, 300);
@@ -124,8 +187,14 @@ function appendNative(tracks: Track[]) {
 // ---------- status from native ----------
 
 let fakeEndFor = '';
-function onStatus(s: AudioPlaylistStatus) {
+function onStatus(s: AudioPlaylistStatus & { error?: { message?: string } | null }) {
   const { queue, index } = player.get();
+  if (s.error) {
+    dead = true;
+    return void heal();
+  }
+  if (dead) return;
+  if (heals && s.playing && !s.isBuffering && s.currentTime > 20) heals = 0;
   // YouTube audio is fragmented MP4 and some players read it as ~twice as long, then play silence.
   // Trust YouTube's length when they disagree, and move on when the real song is over.
   const meta = queue[index]?.duration || 0;
@@ -154,11 +223,14 @@ function onStatus(s: AudioPlaylistStatus) {
 }
 
 function onTrackChanged(currentIndex: number) {
-  if (ignoreTrackChange > 0) return;
+  // Slow phones deliver these late, when the player has already moved on; in a room that used to
+  // restart the song for everyone.
+  if (ignoreTrackChange > 0 || pl.currentIndex !== currentIndex) return;
   const prev = player.get().index;
   if (currentIndex === prev) return;
   if (room) {
     // the native player moved on its own (song ended, or lock-screen next): let the room decide
+    pl.pause(); // no head start on the next song
     const nearEnd = player.get().duration - player.get().time < 3;
     remote?.(currentIndex === prev + 1 && nearEnd ? { type: 'ended', index: prev } : { type: 'playIndex', index: currentIndex });
     return;
@@ -227,6 +299,8 @@ let remote: ((a: Action) => void) | null = null;
 export const setRemote = (r: typeof remote) => (remote = r);
 
 export function dispatch(a: Action) {
+  if (a.type === 'pause') wanted = false;
+  else if (a.type === 'play' || a.type === 'setQueue' || a.type === 'playIndex' || a.type === 'next' || a.type === 'prev') wanted = true;
   if (remote) {
     if (a.type === 'pause') pl.pause(); // instant; the room confirms for everyone
     remote(a);
@@ -245,6 +319,10 @@ function local(a: Action) {
       skipNative(a.index);
       return pl.play();
     case 'play':
+      if (dead) {
+        heals = 0;
+        return void heal();
+      }
       return pl.play();
     case 'pause':
       return pl.pause();
@@ -288,75 +366,99 @@ function local(a: Action) {
 // ---------- room sync (same scheme as the website) ----------
 //
 // The room waits until every phone has buffered the start spot, then the server picks a
-// start moment slightly in the future and everyone starts together. Small drift is fixed
-// by nudging speed a few percent; only big drift causes a jump.
+// start moment slightly in the future and everyone starts together. After that, sync.ts
+// keeps each phone in step.
 
 let room: RoomState | null = null;
 let serverNow = () => Date.now();
 let startTimer: ReturnType<typeof setTimeout> | undefined;
 let sendReady: ((seq: number) => void) | null = null;
 let readySent = -1;
-let lastSeek = 0;
+let quietUntil = 0;
+let phase = '';
+let rateNow = 1;
+const sync = createSync();
 
 export const setReadySender = (f: typeof sendReady) => (sendReady = f);
 
 const sameQueue = (q: Track[]) => q.length === nativeIds.length && q.every((t, i) => t.id === nativeIds[i]);
+const setRate = (r: number) => {
+  if (r === rateNow) return;
+  rateNow = r;
+  pl.playbackRate = r;
+};
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 export function applyRoom(rs: RoomState, now: () => number) {
   room = rs;
   serverNow = now;
+  wanted = !rs.paused;
+  const added = rs.queue.slice(nativeIds.length);
+  if (added.length && nativeIds.length && nativeIds.every((id, i) => rs.queue[i]?.id === id)) appendNative(added); // songs added at the end: keep playing
   if (!sameQueue(rs.queue)) {
+    phase = '';
     player.set({ queue: rs.queue, index: rs.index });
     pl.pause();
     if (rs.queue.length) loadNative(rs.queue, rs.index);
   } else if (pl.currentIndex !== rs.index) {
-    player.set({ index: rs.index });
+    phase = '';
+    player.set({ queue: rs.queue, index: rs.index });
     skipNative(rs.index);
-  } else player.set({ queue: rs.queue, index: rs.index });
+  } else {
+    const moved = player.get().index !== rs.index;
+    player.set({ queue: rs.queue, index: rs.index });
+    if (moved) showTrack(rs.queue[rs.index]); // the native player got there first
+  }
   void syncRoom();
 }
 
 export function leaveRoomPlayback() {
   room = null;
   readySent = -1;
+  phase = '';
   clearTimeout(startTimer);
-  pl.playbackRate = 1;
+  setRate(1);
 }
 
 const target = (rs: RoomState) => (rs.paused || rs.waiting ? rs.position : (serverNow() - rs.startedAt) / 1000);
 
-function seekTo(t: number) {
+async function seekTo(t: number) {
   if (Math.abs(pl.currentTime - t) < 0.05) return;
-  lastSeek = Date.now();
-  void pl.seekTo(Math.max(0, t));
+  quietUntil = Date.now() + 1500;
+  await pl.seekTo(Math.max(0, t)).catch(() => {});
 }
 
-function whenBuffered() {
-  return new Promise<void>((resolve) => {
-    const start = Date.now();
-    const check = () => (pl.isLoaded && !pl.isBuffering) || Date.now() - start > 8000 ? resolve() : setTimeout(check, 150);
-    check();
-  });
+// True once this spot can really play. Loading a song nobody has played can take half a minute.
+async function buffered(still: () => boolean) {
+  await sleep(250); // the player needs a moment to notice the seek
+  for (const end = Date.now() + 45000; Date.now() < end && still(); await sleep(150)) {
+    if (!dead && pl.isLoaded && !pl.isBuffering) return true;
+  }
+  return false;
 }
 
 async function syncRoom() {
   const rs = room;
-  if (!rs) return;
-  clearTimeout(startTimer);
+  if (!rs || dead) return;
   if (!rs.queue[rs.index]) return pl.pause();
+  // The server also reports things like someone joining. Only touch the music when it is about the music.
+  const now = [rs.seq, rs.index, rs.paused, rs.waiting, rs.paused ? rs.position : rs.startedAt].join();
+  if (now === phase) return;
+  phase = now;
+  clearTimeout(startTimer);
+  sync.fresh();
+  setRate(1);
 
   if (rs.paused) {
     pl.pause();
-    pl.playbackRate = 1;
-    if (Math.abs(pl.currentTime - rs.position) > 0.3) seekTo(rs.position);
+    if (Math.abs(pl.currentTime - rs.position) > 0.3) await seekTo(rs.position);
     return;
   }
   if (rs.waiting) {
     pl.pause();
-    pl.playbackRate = 1;
-    seekTo(rs.position);
-    await whenBuffered();
-    if (rs === room && readySent !== rs.seq) {
+    await seekTo(rs.position);
+    const still = () => Boolean(room?.waiting && room.seq === rs.seq);
+    if ((await buffered(still)) && still() && readySent !== rs.seq) {
       readySent = rs.seq;
       sendReady?.(rs.seq);
     }
@@ -365,24 +467,22 @@ async function syncRoom() {
   const wait = rs.startedAt + rs.position * 1000 - serverNow();
   if (wait > 15) {
     pl.pause();
-    seekTo(rs.position);
-    startTimer = setTimeout(syncRoom, wait);
+    await seekTo(rs.position);
+    if (phase !== now) return;
+    startTimer = setTimeout(() => pl.play(), Math.max(0, rs.startedAt + rs.position * 1000 - serverNow()));
     return;
   }
-  if (Math.abs(pl.currentTime - target(rs)) > 0.25) seekTo(target(rs));
-  pl.playbackRate = 1;
-  if (!pl.playing) pl.play();
+  if (Math.abs(pl.currentTime - target(rs)) > 0.3) await seekTo(target(rs) + sync.lead());
+  if (phase === now) pl.play();
 }
 
 setInterval(() => {
   const rs = room;
-  if (!rs || rs.paused || rs.waiting || !pl?.playing || pl.isBuffering || Date.now() - lastSeek < 2500) return;
+  if (!rs || rs.paused || rs.waiting || dead || !pl?.playing || pl.isBuffering) return;
+  if (Date.now() < quietUntil) return;
   const t = target(rs);
   if (t < 0) return;
-  const drift = pl.currentTime - t;
-  if (Math.abs(drift) > 0.6) {
-    seekTo(t + 0.12);
-    pl.playbackRate = 1;
-  } else if (Math.abs(drift) > 0.03) pl.playbackRate = 1 - Math.max(-0.05, Math.min(0.05, drift * 0.3));
-  else pl.playbackRate = 1;
+  const fix = sync.step(Date.now(), pl.currentTime, t);
+  setRate(fix.rate);
+  if (fix.jump != null) void seekTo(fix.jump);
 }, 500);

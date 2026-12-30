@@ -2,6 +2,7 @@ import { api } from './auth';
 import { createStore } from './store';
 import { getAudio, type Track } from './db';
 import { pushHistory } from './history';
+import { createSync } from './sync';
 
 export type Action =
   | { type: 'setQueue'; queue: Track[]; index: number }
@@ -154,7 +155,10 @@ function play() {
 
 export function tapToPlay() {
   player.set({ needsTap: false });
-  if (room) syncRoom();
+  if (room) {
+    phase = '';
+    void syncRoom();
+  }
   else play();
 }
 
@@ -244,7 +248,9 @@ let serverNow = () => Date.now();
 let startTimer: ReturnType<typeof setTimeout> | undefined;
 let sendReady: ((seq: number) => void) | null = null;
 let readySent = -1;
-let lastSeek = 0;
+let quietUntil = 0;
+let phase = '';
+const sync = createSync();
 
 export const setReadySender = (f: typeof sendReady) => (sendReady = f);
 
@@ -258,6 +264,7 @@ export function applyRoom(rs: RoomState, now: () => number) {
 export function leaveRoomPlayback() {
   room = null;
   readySent = -1;
+  phase = '';
   clearTimeout(startTimer);
   audio.playbackRate = 1;
 }
@@ -269,33 +276,38 @@ const roomTarget = (rs: RoomState) =>
 function seekTo(t: number) {
   if (Math.abs(audio.currentTime - t) < 0.05) return;
   audio.currentTime = Math.max(0, t);
-  lastSeek = Date.now();
+  quietUntil = Date.now() + 1500;
 }
 
-function whenBuffered() {
-  if (audio.readyState >= 3) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      audio.removeEventListener('canplay', done);
-      resolve();
-    };
-    audio.addEventListener('canplay', done);
-    setTimeout(done, 8000);
-  });
+// True once this spot can really play. Loading a song nobody has played can take half a minute.
+async function buffered(still: () => boolean) {
+  // Prefer enough to play through (4), so a slow phone does not start and stop at once.
+  const began = Date.now();
+  while (Date.now() - began < 45000 && still()) {
+    if (!audio.seeking && audio.readyState >= (Date.now() - began < 5000 ? 4 : 3)) return true;
+    await new Promise((done) => setTimeout(done, 150));
+  }
+  return false;
 }
 
 async function syncRoom() {
   const rs = room;
   if (!rs) return;
-  clearTimeout(startTimer);
   const t = rs.queue[rs.index];
   if (!t) {
     audio.pause();
     return;
   }
+  // The server also reports things like someone joining. Only touch the music when it is about the music.
+  const now = [rs.seq, t.id, rs.paused, rs.waiting, rs.paused ? rs.position : rs.startedAt].join();
+  if (now === phase) return;
+  phase = now;
+  clearTimeout(startTimer);
+  sync.fresh();
+  if (rs.waiting || rs.paused) audio.pause();
   await load(t);
   await whenReady();
-  if (rs !== room) return;
+  if (phase !== now) return;
 
   if (rs.paused) {
     audio.pause();
@@ -309,8 +321,8 @@ async function syncRoom() {
     audio.pause();
     audio.playbackRate = 1;
     seekTo(rs.position);
-    await whenBuffered();
-    if (rs === room && readySent !== rs.seq) {
+    const still = () => Boolean(room?.waiting && room.seq === rs.seq);
+    if ((await buffered(still)) && still() && readySent !== rs.seq) {
       readySent = rs.seq;
       sendReady?.(rs.seq);
     }
@@ -322,32 +334,22 @@ async function syncRoom() {
   if (wait > 15) {
     audio.pause();
     seekTo(rs.position);
-    startTimer = setTimeout(syncRoom, wait);
+    startTimer = setTimeout(play, wait);
     return;
   }
   const target = roomTarget(rs);
-  if (Math.abs(audio.currentTime - target) > 0.25) seekTo(target);
+  if (Math.abs(audio.currentTime - target) > 0.3) seekTo(target + sync.lead());
   audio.playbackRate = 1;
   if (audio.paused) play();
-}
-
-// Proportional speed nudge (inaudible) for small drift; a jump only for big drift,
-// and never again within a couple of seconds of the last jump (seeks need to settle).
-function correctDrift(target: number) {
-  if (Date.now() - lastSeek < 2500) return;
-  const drift = audio.currentTime - target;
-  if (Math.abs(drift) > 0.6) {
-    seekTo(target + 0.12); // a seek costs ~100ms on phones
-    audio.playbackRate = 1;
-  } else if (Math.abs(drift) > 0.03) {
-    audio.playbackRate = 1 - Math.max(-0.05, Math.min(0.05, drift * 0.3));
-  } else audio.playbackRate = 1;
 }
 
 setInterval(() => {
   if (room && !room.paused && !room.waiting && !audio.paused && !player.get().buffering) {
     const target = roomTarget(room);
-    if (target >= 0) correctDrift(target);
+    if (target < 0 || Date.now() < quietUntil) return;
+    const fix = sync.step(Date.now(), audio.currentTime, target);
+    if (audio.playbackRate !== fix.rate) audio.playbackRate = fix.rate;
+    if (fix.jump != null) seekTo(fix.jump);
   }
 }, 500);
 
@@ -418,8 +420,10 @@ audio.addEventListener('error', () => {
       if (loadedId !== id) return;
       audio.src = api(`/api/stream/${id}?retry=${retries}`);
       audio.currentTime = at;
-      if (room) void syncRoom();
-      else play();
+      if (room) {
+        phase = '';
+        void syncRoom();
+      } else play();
     }, 700 * retries);
     return;
   }

@@ -1,7 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
-import { Readable } from 'node:stream';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -371,7 +370,7 @@ async function viaYtdlp(id, clients) {
 }
 
 async function ytdlpUrl(id, clients, useCookies = true) {
-  const out = await youtubedl(`https://www.youtube.com/watch?v=${id}`, {
+  const job = youtubedl.exec(`https://www.youtube.com/watch?v=${id}`, {
     getUrl: true,
     format: 'bestaudio[ext=m4a]/bestaudio',
     noPlaylist: true,
@@ -381,7 +380,12 @@ async function ytdlpUrl(id, clients, useCookies = true) {
     ...(clients ? { extractorArgs: clientArgs(clients) } : {}),
     ...(useCookies ? {} : { cookies: undefined }),
   });
-  return String(out).trim().split('\n')[0];
+  // Unlocking is heavy. Let songs that are playing right now go first, or they stutter.
+  try {
+    os.setPriority(job.pid, os.constants.priority.PRIORITY_LOW);
+  } catch {}
+  const { stdout } = await job;
+  return String(stdout).trim().split('\n')[0];
 }
 
 // YouTube Music / iOS client URLs only serve the first ~1MB without a PO token, so yt-dlp
@@ -480,10 +484,11 @@ async function upstream(id, start, end) {
   const total = sizes.get(id);
   if (total) end = Math.min(end, total - 1);
   const range = `bytes=${start}-${end}`;
-  let up = await fetch(await resolveUrl(id), { headers: { range } });
+  const get = async () => fetch(await resolveUrl(id), { headers: { range }, signal: AbortSignal.timeout(30000) });
+  let up = await get();
   if (up.status === 403 || up.status === 410) {
     urlCache.delete(id);
-    up = await fetch(await resolveUrl(id), { headers: { range } });
+    up = await get();
   }
   if (!up.ok) throw new Error(`upstream ${up.status}`);
   if (totalOf(up)) sizes.set(id, totalOf(up));
@@ -580,35 +585,48 @@ app.get('/api/stream/:id', async (req, res) => {
     });
   }
   try {
+    // Always send everything that was asked for. Android's player takes a short answer as the end of
+    // the song. Google slows down big requests, so fetch pieces, always one ahead of the listener,
+    // and hold each piece in memory so a paused phone never leaves a Google connection hanging.
     const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
-    if (m) {
-      // Player seek/playback: one capped range, browser asks for more as needed.
-      const start = Number(m[1]);
-      const end = m[2] ? Math.min(Number(m[2]), start + CHUNK - 1) : start + CHUNK - 1;
-      const up = await upstream(id, start, end);
-      keep(id);
-      res.status(206);
-      for (const h of ['content-type', 'content-length', 'content-range']) {
-        const v = up.headers.get(h);
-        if (v) res.setHeader(h, v);
+    const start = m ? Number(m[1]) : 0;
+    const wantedEnd = m?.[2] ? Number(m[2]) : Infinity;
+    const piece = async (a, b, tries) => {
+      for (let i = 1; ; i++) {
+        try {
+          const up = await upstream(id, a, b);
+          return { up, buf: Buffer.from(await up.arrayBuffer()) };
+        } catch (e) {
+          if (i >= tries || closed) throw e;
+          await new Promise((done) => setTimeout(done, 400 * i));
+        }
       }
-      return Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res);
-    }
-
-    // Whole file (downloads): stitch sequential chunks into one 200 response.
-    let up = await upstream(id, 0, CHUNK - 1);
-    const total = totalOf(up);
-    res.status(200);
-    res.setHeader('content-type', up.headers.get('content-type') || 'audio/mp4');
-    if (total) res.setHeader('content-length', total);
-    for (let start = 0; ; ) {
-      for await (const part of Readable.fromWeb(up.body)) {
-        if (closed) return;
-        if (!res.write(part)) await new Promise((r) => res.once('drain', r));
+    };
+    // The first piece is small so the song starts quickly.
+    const first = await piece(start, Math.min(wantedEnd, start + 256 * 1024 - 1), 1);
+    const total = totalOf(first.up);
+    if (!total) throw new Error('unknown length');
+    keep(id);
+    const end = Math.min(wantedEnd, total - 1);
+    res.status(m ? 206 : 200);
+    res.setHeader('content-type', first.up.headers.get('content-type') || 'audio/mp4');
+    res.setHeader('content-length', end - start + 1);
+    if (m) res.setHeader('content-range', `bytes ${start}-${end}/${total}`);
+    let at = start;
+    let next = Promise.resolve(first);
+    while (!closed) {
+      const { buf } = await next;
+      if (!buf.length) throw new Error('empty piece');
+      at += buf.length;
+      next = at <= end ? piece(at, Math.min(at + 1024 * 1024 - 1, end), 4) : null;
+      next?.catch(() => {}); // handled when it is awaited
+      if (!res.write(buf) && !closed) {
+        await new Promise((done) => {
+          res.once('drain', done);
+          res.once('close', done);
+        });
       }
-      start += CHUNK;
-      if (!total || start >= total || closed) break;
-      up = await upstream(id, start, Math.min(start + CHUNK, total) - 1);
+      if (!next) break;
     }
     res.end();
   } catch (e) {
@@ -625,8 +643,8 @@ const rooms = new Map();
 // Ready barrier: when a track starts or someone seeks, the room "waits" until every phone
 // reports it has buffered that spot (or WAIT_MAX passes), then all start LEAD_MS later together.
 // Without this, slow phones start late and spend the song jumping to catch up.
-const WAIT_MAX = 6000;
-const LEAD_MS = 350;
+const WAIT_MAX = 8000;
+const LEAD_MS = 600; // longer than a slow phone's delay in hearing about it
 
 // only accept artwork from YouTube's own image hosts
 const safeImg = (u) => (typeof u === 'string' && /^https:\/\/((lh3|yt3)\.googleusercontent\.com|i\.ytimg\.com)\//.test(u) ? u.slice(0, 500) : undefined);
@@ -655,7 +673,13 @@ function startAt(r, index, at = 0) {
   r.waiting = new Set(r.members.keys());
   const seq = r.seq;
   clearTimeout(r.waitTimer);
-  r.waitTimer = setTimeout(() => release(r, seq), WAIT_MAX);
+  // The clock for slow phones starts only once the song is unlocked, which can take half a minute.
+  // Before, the room left without anyone who had to stream it.
+  const id = r.queue[index]?.id;
+  const unlocked = !id || cache.has(id) ? Promise.resolve() : Promise.race([resolveUrl(id).catch(() => {}), new Promise((done) => setTimeout(done, 45000))]);
+  unlocked.then(() => {
+    if (r.seq === seq && r.waiting) r.waitTimer = setTimeout(() => release(r, seq), WAIT_MAX);
+  });
 }
 
 function release(r, seq) {

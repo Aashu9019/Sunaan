@@ -1,10 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useState } from 'react';
 import { ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
-import Animated, { FadeInDown, ZoomIn } from 'react-native-reanimated';
 import { Glass, Icon, Tap } from '../components/ui';
 import { joinRoom, leaveRoom, randomCode, roomStore } from '../lib/room';
-import { conn } from '../lib/server';
+import { WEB } from '../lib/server';
 import { toast } from '../lib/ui';
 import { c } from '../theme';
 import { s as home } from './Home';
@@ -28,12 +27,12 @@ export default function Room() {
     return (
       <ScrollView contentContainerStyle={home.page}>
         <Text style={home.h1}>Together</Text>
-        <Animated.View entering={ZoomIn.duration(240)}>
+        <View>
           <Glass style={st.codeBox}>
             <View style={[st.dot, connected && st.dotOk]} />
             <Text style={st.code}>{code}</Text>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Tap style={st.primary} onPress={() => Share.share({ message: `Listen with me on Sunaan. Room ${code}\n${conn.get().base}/?room=${code}` })}>
+              <Tap style={st.primary} onPress={() => Share.share({ message: `Listen with me on Sunaan. Room ${code}\n${WEB}/?room=${code}` })}>
                 <Icon name="share-outline" size={18} color={c.accentInk} />
                 <Text style={st.primaryText}>Invite</Text>
               </Tap>
@@ -44,17 +43,17 @@ export default function Room() {
               </Tap>
             </View>
           </Glass>
-        </Animated.View>
+        </View>
         <View style={st.members}>
           {members.map((m, i) => (
-            <Animated.View key={m + i} entering={FadeInDown.delay(i * 60).duration(240)} style={st.member}>
+            <View key={m + i} style={st.member}>
               <Glass radius={30} style={st.avatar}>
                 <Text style={{ color: c.accent, fontWeight: '800', fontSize: 19 }}>{m.slice(0, 1).toUpperCase()}</Text>
               </Glass>
               <Text numberOfLines={1} style={[home.sub, { maxWidth: 64 }]}>
                 {m}
               </Text>
-            </Animated.View>
+            </View>
           ))}
         </View>
       </ScrollView>

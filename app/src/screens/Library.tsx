@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react';
-import { FlatList, ScrollView, StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeIn, FadeInDown, SlideInRight } from 'react-native-reanimated';
+import { useCallback, useEffect, useState } from 'react';
+import { BackHandler, FlatList, ScrollView, useWindowDimensions, StyleSheet, Text, View } from 'react-native';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import TrackRow from '../components/TrackRow';
 import { Art, Glass, Icon, IconBtn, Tap } from '../components/ui';
 import { ask } from '../components/Overlays';
 import { LIKED, createPlaylist, download, library, loadGroup, removePlaylist, renamePlaylist, shareToGroup } from '../lib/library';
 import { dispatch } from '../lib/player';
+import { conn } from '../lib/server';
 import { artOf, type Playlist, type Track } from '../lib/types';
-import { tick, toast } from '../lib/ui';
+import { tick, toast, ui } from '../lib/ui';
 import { c } from '../theme';
 import { s as home } from './Home';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -19,9 +20,10 @@ export default function Library() {
   const { playlists, downloads, group } = library.use();
   const [open, setOpen] = useState<{ id: string; from: 'mine' | 'group' } | null>(null);
 
+  const online = conn.pick((s) => s.status === 'ok');
   useEffect(() => {
-    loadGroup();
-  }, []);
+    if (online) loadGroup();
+  }, [online]);
 
   const dl = Object.values(downloads);
   let current: Playlist | undefined;
@@ -48,17 +50,17 @@ export default function Library() {
         />
       </View>
       <View style={st.grid}>
-        <Tile i={0} title="Downloads" sub={`${dl.length}`} onPress={() => setOpen({ id: DOWNLOADS, from: 'mine' })} icon="arrow-down" />
-        {sorted.map((p, i) => (
-          <Tile key={p.id} i={i + 1} title={p.name} sub={`${p.tracks.length}`} tracks={p.tracks} icon={p.id === LIKED ? 'heart' : undefined} onPress={() => setOpen({ id: p.id, from: 'mine' })} />
+        <Tile title="Downloads" sub={`${dl.length}`} onPress={() => setOpen({ id: DOWNLOADS, from: 'mine' })} icon="arrow-down" />
+        {sorted.map((p) => (
+          <Tile key={p.id} title={p.name} sub={`${p.tracks.length}`} tracks={p.tracks} icon={p.id === LIKED ? 'heart' : undefined} onPress={() => setOpen({ id: p.id, from: 'mine' })} />
         ))}
       </View>
       {group.length > 0 && (
         <>
           <Text style={home.h2}>Group</Text>
           <View style={st.grid}>
-            {group.map((p, i) => (
-              <Tile key={p.id} i={i} title={p.name} sub={p.owner || ''} tracks={p.tracks} onPress={() => setOpen({ id: p.id, from: 'group' })} />
+            {group.map((p) => (
+              <Tile key={p.id} title={p.name} sub={p.owner || ''} tracks={p.tracks} onPress={() => setOpen({ id: p.id, from: 'group' })} />
             ))}
           </View>
         </>
@@ -84,11 +86,12 @@ function Cover({ tracks, size, icon }: { tracks?: Track[]; size: number; icon?: 
   );
 }
 
-function Tile({ i, title, sub, tracks, icon, onPress }: { i: number; title: string; sub: string; tracks?: Track[]; icon?: string; onPress: () => void }) {
+function Tile({ title, sub, tracks, icon, onPress }: { title: string; sub: string; tracks?: Track[]; icon?: string; onPress: () => void }) {
+  const size = Math.floor((useWindowDimensions().width - 32 - 14) / 2); // two per row on any phone
   return (
-    <Animated.View entering={FadeInDown.delay(i * 35).duration(240)} style={st.tile}>
-      <Tap scale={0.96} onPress={onPress}>
-        <Cover tracks={tracks} size={160} icon={icon} />
+    <View style={{ width: size }}>
+      <Tap scale={0.96} onPress={onPress} label={title}>
+        <Cover tracks={tracks} size={size} icon={icon} />
         <Text numberOfLines={1} style={st.tileTitle}>
           {title}
         </Text>
@@ -96,7 +99,7 @@ function Tile({ i, title, sub, tracks, icon, onPress }: { i: number; title: stri
           {sub}
         </Text>
       </Tap>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -104,21 +107,36 @@ function PlaylistView({ p, kind, onBack }: { p: Playlist; kind: 'mine' | 'group'
   const { downloads, group } = library.use();
   const missing = p.tracks.filter((t) => !downloads[t.id]);
   const shared = group.some((g) => g.id === p.id);
+  const onPlay = useCallback((index: number) => dispatch({ type: 'setQueue', queue: p.tracks, index }), [p.tracks]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const { tab, playerOpen, sheet } = ui.get();
+      if (tab !== 'library' || playerOpen || sheet) return false;
+      onBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   return (
-    <Animated.View entering={SlideInRight.duration(240)} style={{ flex: 1 }}>
+    <Animated.View entering={FadeIn.duration(160)} style={{ flex: 1 }}>
       <FlatList
         data={p.tracks}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        removeClippedSubviews
         keyExtractor={(t, i) => t.id + i}
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 190 }}
         ListHeaderComponent={
           <View>
-            <IconBtn name="chevron-back" size={26} onPress={onBack} style={{ marginLeft: -10, marginTop: 6 }} />
-            <Animated.View entering={FadeIn.duration(400)} style={{ alignItems: 'center', marginTop: 4 }}>
+            <IconBtn label="Back" name="chevron-back" size={26} onPress={onBack} style={{ marginLeft: -10, marginTop: 6 }} />
+            <View style={{ alignItems: 'center', marginTop: 4 }}>
               <Cover tracks={p.tracks} size={210} icon={kind === 'downloads' ? 'arrow-down' : p.id === LIKED ? 'heart' : undefined} />
               <Text style={[home.h1, { marginBottom: 2 }]}>{p.name}</Text>
               <Text style={home.sub}>{p.tracks.length} songs</Text>
-            </Animated.View>
+            </View>
             <View style={st.actions}>
               <Tap
                 disabled={!p.tracks.length}
@@ -187,7 +205,7 @@ function PlaylistView({ p, kind, onBack }: { p: Playlist; kind: 'mine' | 'group'
           </View>
         }
         renderItem={({ item, index }) => (
-          <TrackRow track={item} i={index} playlist={kind === 'mine' ? p : undefined} onPlay={() => dispatch({ type: 'setQueue', queue: p.tracks, index })} />
+          <TrackRow track={item} i={index} playlist={kind === 'mine' ? p : undefined} onPlay={onPlay} />
         )}
       />
     </Animated.View>
@@ -197,7 +215,7 @@ function PlaylistView({ p, kind, onBack }: { p: Playlist; kind: 'mine' | 'group'
 function Round({ name, onPress, disabled, lit }: { name: 'add'; onPress: () => void; disabled?: boolean; lit?: boolean } | { name: any; onPress: () => void; disabled?: boolean; lit?: boolean }) {
   return (
     <Tap disabled={disabled} onPress={onPress} scale={0.9}>
-      <Glass radius={22} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+      <Glass radius={24} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
         <Icon name={name} size={20} color={lit ? c.accent : c.text} />
       </Glass>
     </Tap>
@@ -206,9 +224,8 @@ function Round({ name, onPress, disabled, lit }: { name: 'add'; onPress: () => v
 
 const st = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 18 },
-  tile: { width: 160 },
   tileTitle: { color: c.text, fontSize: 15, fontWeight: '600', marginTop: 8 },
   cover: { borderRadius: 18, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
   actions: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 10, marginVertical: 18, flexWrap: 'wrap' },
-  play: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 44, paddingHorizontal: 22, borderRadius: 99, backgroundColor: c.accent },
+  play: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 48, paddingHorizontal: 26, borderRadius: 99, backgroundColor: c.accent },
 });

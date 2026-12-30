@@ -1,6 +1,5 @@
 import { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { library } from '../lib/library';
 import { player } from '../lib/player';
 import { fmt, type Playlist, type Track } from '../lib/types';
@@ -8,31 +7,30 @@ import { tick, ui } from '../lib/ui';
 import { c } from '../theme';
 import { Art, Eq, Icon, IconBtn, Tap } from './ui';
 
-type Props = { track: Track; i?: number; onPlay: () => void; playlist?: Playlist };
+type Props = { track: Track; i?: number; onPlay: (i: number) => void; playlist?: Playlist };
 
 function TrackRow({ track, i = 0, onPlay, playlist }: Props) {
-  const { downloads, progress } = library.use();
-  const { queue, index } = player.use();
-  const active = queue[index]?.id === track.id;
-  const p = progress[track.id];
+  const downloaded = library.pick((s) => Boolean(s.downloads[track.id]));
+  const pct = library.pick((s) => (s.progress[track.id] == null ? null : Math.round(s.progress[track.id] * 100)));
+  const active = player.pick((s) => s.queue[s.index]?.id === track.id);
   const more = () => ui.set({ sheet: { track, playlist, index: i } });
 
   return (
-    <Animated.View entering={FadeInDown.delay(Math.min(i, 12) * 28).duration(240)} style={s.row}>
+    <View style={s.row}>
       <Tap
         style={s.main}
         scale={0.97}
         onPress={() => {
           tick();
-          onPlay();
+          onPlay(i);
         }}
         onLongPress={more}
       >
         <View>
           <Art uri={track.thumb} size={50} radius={10} />
-          {p != null && (
+          {pct != null && (
             <View style={s.pct}>
-              <Text style={s.pctText}>{Math.round(p * 100)}%</Text>
+              <Text style={s.pctText}>{pct}%</Text>
             </View>
           )}
         </View>
@@ -41,16 +39,16 @@ function TrackRow({ track, i = 0, onPlay, playlist }: Props) {
             {track.title}
           </Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            {downloads[track.id] && <Icon name="arrow-down-circle" size={13} color={c.accent} />}
+            {downloaded && <Icon name="arrow-down-circle" size={13} color={c.accent} />}
             <Text numberOfLines={1} style={s.sub}>
               {track.artist} · {fmt(track.duration)}
             </Text>
           </View>
         </View>
-        <Eq id={track.id} />
+        <Eq id={track.id} live="list" />
       </Tap>
-      <IconBtn name="ellipsis-horizontal" dim onPress={more} />
-    </Animated.View>
+      <IconBtn label="More" name="ellipsis-horizontal" dim onPress={more} />
+    </View>
   );
 }
 

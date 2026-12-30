@@ -9,11 +9,25 @@ Pages stay on Cloudflare (the portfolio). Only the small servers run here.
 | `kudaan-api.aashutoshbhattarai.com.np` | `http://kudaan:8000` | rightrightright-relay |
 | `khelaan-api.aashutoshbhattarai.com.np` | `http://khelaan:8787` | khelaan-relay |
 
-## Which VPS
+## What it uses
 
-Games can share the client VPS: they are tiny and capped. Put Sunaan on its own cheap VPS
-(1 CPU, 1 to 2 GB RAM, 20 GB disk). It streams from YouTube against YouTube's terms, so a complaint or a
-blocked address must never touch the machine that runs client products.
+Measured on a PC, so expect the same order on a VPS. Caps are the hard limits in `compose.yml`.
+
+| Service | Memory in use | Cap | CPU |
+|---|---|---|---|
+| Sunaan, idle or streaming | about 110 MB | 700 MB | near zero |
+| Sunaan, unlocking a new song | about 200 MB more | same cap | about 4 CPU seconds, once per song |
+| Token helper (`pot`) | not measured | 300 MB | 0.5 core at most |
+| Tunnel | not measured | 128 MB | near zero |
+| Three game servers | not measured | 576 MB together | near zero |
+
+Disk: roughly 1.5 GB for images (estimate), plus up to 8 GB of kept songs (`CACHE_MB`), about 4 MB per song.
+Traffic: about 60 MB per listener per hour, both in and out the first time a song is played, only out after that.
+Have at least 1.5 GB of memory and 12 GB of disk free before starting (`free -h`, `df -h`).
+
+Sharing the VPS with client products works, because every service is capped. The one risk caps do not cover:
+Sunaan streams from YouTube against its terms, so a complaint to the host would reach the machine the clients
+are on. A separate small VPS removes that risk.
 
 ## Steps
 
@@ -28,6 +42,8 @@ blocked address must never touch the machine that runs client products.
 6. Check: `curl https://sunaan-api.aashutoshbhattarai.com.np/api/health` prints `ok`.
 
 The Sunaan app and website try the VPS first and fall back to Render, so they switch over by themselves.
+Once the VPS has run well for a few days, remove Render from `SERVERS` in `app/src/lib/server.ts` and
+`scripts/portfolio.mjs`, and delete the Render service.
 The games have their Render address built in, so change it only after their VPS address answers:
 `juwa/config.js`, `games/src/config.js`, and the Khelaan build.
 
