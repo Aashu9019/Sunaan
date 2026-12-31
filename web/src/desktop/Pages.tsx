@@ -77,19 +77,32 @@ function Shelf({ title, list }: { title: string; list: Track[] | null }) {
   );
 }
 
-function Fetched({ title, q }: { title: string; q: string }) {
+function Fetched({ title, q, onEmpty }: { title: string; q: string; onEmpty: () => void }) {
   const [list, setList] = useState<Track[] | null>(null);
-  useEffect(() => void fetchShelf(q).then(setList), [q]);
+  useEffect(() => {
+    void fetchShelf(q).then((l) => {
+      setList(l);
+      if (!l.length) onEmpty();
+    });
+  }, [q]);
   return <Shelf title={title} list={list} />;
 }
 
 function Home() {
   // Read once: the row should not shuffle around under the pointer when a song starts.
   const [recent] = useState(() => history.get().recent.slice(0, 15));
+  const [round, setRound] = useState(0);
+  const [empty, setEmpty] = useState(0);
   return (
     <>
       <Shelf title="Listen again" list={recent} />
-      {SHELVES.map((s) => <Fetched key={s.title} {...s} />)}
+      {SHELVES.map((s) => <Fetched key={s.title + round} {...s} onEmpty={() => setEmpty((n) => n + 1)} />)}
+      {empty >= SHELVES.length && (
+        <div className="actions">
+          <span className="empty">{navigator.onLine ? "Couldn't reach YouTube" : 'Offline'}</span>
+          <button className="ghost-btn" onClick={() => { setEmpty(0); setRound(round + 1); }}>Retry</button>
+        </div>
+      )}
     </>
   );
 }
