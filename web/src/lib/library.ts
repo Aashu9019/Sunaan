@@ -1,4 +1,4 @@
-import { api } from './auth';
+import { call, songUrl } from './auth';
 import { toast } from './ui';
 import { createStore } from './store';
 import * as db from './db';
@@ -15,7 +15,7 @@ export type GroupPlaylist = Playlist & { owner: string };
 
 export async function loadGroup() {
   try {
-    const res = await fetch(api('/api/group/playlists'));
+    const res = await call('/api/group/playlists');
     if (!res.ok) return;
     const rows: { id: string; name: string; owner: string; tracks: Track[]; updated_at: string }[] = await res.json();
     library.set({ group: rows.map((r) => ({ ...r, created: Date.parse(r.updated_at) })) });
@@ -24,7 +24,7 @@ export async function loadGroup() {
 
 export async function shareToGroup(p: Playlist) {
   const owner = localStorage.getItem('groove:name') || 'Someone';
-  const res = await fetch(api(`/api/group/playlists/${p.id}`), {
+  const res = await call(`/api/group/playlists/${p.id}`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name: p.name, owner, tracks: p.tracks }),
@@ -34,7 +34,7 @@ export async function shareToGroup(p: Playlist) {
 }
 
 export async function unshare(id: string) {
-  await fetch(api(`/api/group/playlists/${id}`), { method: 'DELETE' });
+  await call(`/api/group/playlists/${id}`, { method: 'DELETE' });
   await loadGroup();
 }
 
@@ -74,7 +74,7 @@ export function download(t: Track) {
 
 async function fetchTrack(t: Track) {
   try {
-    const res = await fetch(api(`/api/stream/${t.id}`));
+    const res = await fetch(songUrl(t.id));
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
     const total = Number(res.headers.get('content-length')) || 0;
     const reader = res.body.getReader();
@@ -150,7 +150,7 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.p
 
 // Export the audio file to the phone: Android drops it in Downloads, iOS opens the share sheet ("Save to Files").
 export async function saveToDevice(t: Track) {
-  const blob = (await db.getAudio(t.id)) ?? (await (await fetch(api(`/api/stream/${t.id}`))).blob());
+  const blob = (await db.getAudio(t.id)) ?? (await (await fetch(songUrl(t.id))).blob());
   const name = `${t.title.replace(/[\/:*?"<>|]/g, '').slice(0, 80)}.m4a`;
   const file = new File([blob], name, { type: blob.type || 'audio/mp4' });
   if (isIOS() && navigator.canShare?.({ files: [file] })) {

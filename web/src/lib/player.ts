@@ -1,4 +1,4 @@
-import { api } from './auth';
+import { call, songUrl } from './auth';
 import { createStore } from './store';
 import { getAudio, type Track } from './db';
 import { pushHistory } from './history';
@@ -57,7 +57,7 @@ async function extendQueue() {
   if (!cur || !autoplay || extending === cur.id) return false;
   extending = cur.id;
   try {
-    const res = await fetch(api(`/api/related/${cur.id}`));
+    const res = await call(`/api/related/${cur.id}`);
     const items: Track[] = res.ok ? await res.json() : [];
     const have = new Set(player.get().queue.map((t) => t.id));
     const more = items.filter((t) => !have.has(t.id)).slice(0, 15);
@@ -113,7 +113,7 @@ async function load(t: Track) {
   if (loadedId !== t.id) return;
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = blob ? URL.createObjectURL(blob) : null;
-  audio.src = objectUrl ?? api(`/api/stream/${t.id}`);
+  audio.src = objectUrl ?? songUrl(t.id);
   player.set({ time: 0, duration: t.duration, error: null });
   setMediaSession(t);
   pushHistory(t);
@@ -125,7 +125,7 @@ async function load(t: Track) {
 function prepareNext(again = true) {
   const { queue, index } = player.get();
   const next = queue.slice(index + 1, index + 3);
-  if (next.length) fetch(api(`/api/prepare?ids=${next.map((t) => t.id).join(',')}`)).catch(() => {});
+  if (next.length) call(`/api/prepare?ids=${next.map((t) => t.id).join(',')}`).catch(() => {});
   else if (again && !room && index === queue.length - 1) void extendQueue().then((ok) => ok && prepareNext(false));
 }
 
@@ -411,25 +411,26 @@ audio.addEventListener('error', () => {
     retryFor = loadedId;
     retries = 0;
   }
-  if (!objectUrl && navigator.onLine && retries < 3) {
+  // Everyone else in a room is already playing, so keep at it there: the server can need a while.
+  if (!objectUrl && navigator.onLine && retries < (room ? 12 : 3)) {
     retries++;
     const id = loadedId;
     const at = audio.currentTime;
     player.set({ buffering: true });
     setTimeout(() => {
       if (loadedId !== id) return;
-      audio.src = api(`/api/stream/${id}?retry=${retries}`);
+      audio.src = songUrl(`${id}?retry=${retries}`);
       audio.currentTime = at;
       if (room) {
         phase = '';
         void syncRoom();
       } else play();
-    }, 700 * retries);
+    }, Math.min(5000, 700 * retries));
     return;
   }
   if (!navigator.onLine) return player.set({ error: 'Offline', buffering: false });
   // tell "server is down" apart from "this song is broken"
-  fetch(api('/api/health'), { cache: 'no-store' })
+  call('/api/health', { cache: 'no-store' })
     .then((r) => r.ok)
     .catch(() => false)
     .then((up) => player.set({ error: up ? "Can't play this song" : 'Server offline', buffering: false }));

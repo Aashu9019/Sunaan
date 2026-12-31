@@ -1,10 +1,15 @@
 import type { Track } from './types';
 
-// YouTube Music's own search, suggestions and radio, asked straight from this phone. No account, no server.
+// YouTube Music's own search, suggestions and radio, asked straight from this device. No account, no server.
+// Same file in web/src/lib and app/src/lib, apart from the import above.
 
 const HOST = 'https://music.youtube.com/youtubei/v1/';
 const SONGS_ONLY = 'EgWKAQIIAWoMEA4QChADEAQQCRAF';
 const ID = /^[\w-]{11}$/;
+
+// The desktop app sends these through its own process, because browsers may not ask YouTube directly.
+let send = (url: string, init: RequestInit): Promise<Response> => fetch(url, init);
+export const sendWith = (f: typeof send) => void (send = f);
 
 type Json = any; // YouTube's answers are deep, undocumented and change shape, so everything below reads them with ?.
 
@@ -14,7 +19,7 @@ async function ask(path: string, body: object, ms = 12000): Promise<Json> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(`${HOST}${path}?prettyPrint=false`, {
+    const r = await send(`${HOST}${path}?prettyPrint=false`, {
       method: 'POST',
       credentials: 'omit',
       headers: { 'content-type': 'application/json', origin: 'https://music.youtube.com' },

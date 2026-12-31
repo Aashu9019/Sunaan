@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Sunaan",
+  "version": "0.1.0",
+  "identifier": "np.com.aashutoshbhattarai.sunaan",
+  "build": {
+    "beforeBuildCommand": { "script": "npm run build:desktop", "cwd": "../../web" },
+    "beforeDevCommand": { "script": "npm run dev:desktop", "cwd": "../../web" },
+    "devUrl": "http://localhost:5180",
+    "frontendDist": "../../web/dist-desktop"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sunaan",
+        "width": 1240,
+        "height": 780,
+        "minWidth": 320,
+        "minHeight": 110,
+        "decorations": false,
+        "visible": false,
+        "backgroundColor": "#08080a",
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.ytimg.com https://*.googleusercontent.com; media-src blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* wss://groove-0flt.onrender.com"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "windows": { "nsis": { "installMode": "currentUser" }, "webviewInstallMode": { "type": "downloadBootstrapper" } }
+  }
+}

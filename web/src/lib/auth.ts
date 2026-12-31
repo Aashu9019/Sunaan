@@ -37,4 +37,14 @@ export async function pickServer() {
   }
 }
 
+export const setBase = (b: string) => void (base = b);
+
 export const api = (path: string) => `${base}${path}${token ? `${path.includes('?') ? '&' : '?'}t=${token}` : ''}`;
+
+// Everything the app asks for goes through here. The desktop app swaps in its own version, which gets
+// songs and search straight from YouTube and only needs the server for rooms and shared playlists.
+type Backend = { call(path: string, init?: RequestInit): Promise<Response>; songUrl(id: string): string };
+let backend: Backend = { call: (path, init) => fetch(api(path), init), songUrl: (id) => api(`/api/stream/${id}`) };
+export const setBackend = (b: Backend) => void (backend = b);
+export const call: Backend['call'] = (path, init) => backend.call(path, init);
+export const songUrl: Backend['songUrl'] = (id) => backend.songUrl(id);

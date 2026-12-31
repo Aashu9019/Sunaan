@@ -9,3 +9,6 @@ share-url.txt
 cookies.txt
 downloads/
 deploy/src/
+dist-desktop/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
