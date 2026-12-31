@@ -1,10 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createStore } from './store';
 
-// First one that answers wins. The VPS is always awake, so it gets a short wait; Render's free plan
-// sleeps when idle and takes ~a minute to wake, so it is the patient fallback.
+// First one that answers wins. Render's free plan sleeps when idle and takes ~a minute to wake.
 const SERVERS = [
-  { base: 'https://sunaan-api.aashutoshbhattarai.com.np', wait: 6000 },
   { base: 'https://groove-0flt.onrender.com', wait: 75000 },
 ];
 export const WEB = 'https://aashutoshbhattarai.com.np/sunaan';
