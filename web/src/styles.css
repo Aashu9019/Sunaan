@@ -44,6 +44,11 @@ input { font: inherit; color: var(--text); }
 .glass-btn.lit { color: var(--accent); border-color: rgba(255, 181, 71, 0.45); }
 .pill { height: 44px; padding: 0 20px; font-weight: 600; }
 
+/* download buttons for the apps */
+.get-app { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin: 22px 0 4px; }
+.form .get-app { margin: 0; }
+.get-app a { display: inline-flex; align-items: center; gap: 8px; color: inherit; text-decoration: none; }
+
 /* Ambient: current artwork blown up and blurred so the glass has colour to refract. */
 .ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; background:
   radial-gradient(60% 50% at 20% 10%, rgba(255, 140, 70, 0.22), transparent 70%),

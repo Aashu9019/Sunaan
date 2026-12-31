@@ -6,6 +6,7 @@ import Library from './components/Library';
 import Room from './components/Room';
 import { MiniPlayer, FullPlayer } from './components/Player';
 import ActionSheet from './components/ActionSheet';
+import { GetApp } from './components/GetApp';
 import { Icon } from './components/Icon';
 import { art, haptic, ui } from './lib/ui';
 import { joinRoom, roomStore } from './lib/room';
@@ -143,6 +144,7 @@ function Lock() {
           autoFocus
         />
         <button className="primary wide" type="submit">Enter</button>
+        <GetApp />
       </form>
     </div>
   );

@@ -2,7 +2,9 @@
 
 Private music PWA for a small group. Search and stream from YouTube, build playlists, download songs for offline play, and listen together in sync.
 
-Works on Android and iPhone: open the site in the browser, then use "Add to Home Screen".
+Android and Windows: get the app from [Releases](https://github.com/Aashu9019/Sunaan/releases/latest). The apps get songs straight from YouTube, so they need no key and no server, except for rooms and shared playlists.
+
+iPhone: open the site in Safari, then use "Add to Home Screen".
 
 ## Features
 
@@ -57,8 +59,7 @@ Always awake, keeps played songs on disk, and needs no YouTube cookies in normal
 
 ## Android app (APK)
 
-The app lives in `app/` (Expo). Install link for your group: `https://<render-app>.onrender.com/go/sunaan.apk`
-(the PC serves `downloads/Sunaan.apk`).
+The app lives in `app/` (Expo). It finds songs with [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (`app/modules/youtube`).
 
 Building on Windows hits the 260-character path limit and needs ~8GB of free disk, so build from a short path:
 
@@ -67,4 +68,21 @@ Building on Windows hits the 260-character path limit and needs ~8GB of free dis
    `externalNativeBuild { cmake { buildStagingDirectory = file("F:/c") } }`.
 3. In `F:\s\android\gradle.properties` set `reactNativeArchitectures=arm64-v8a,armeabi-v7a` (the second is for cheaper 32-bit phones) and `org.gradle.jvmargs=-Xmx1536m`.
 4. With JDK 17: `gradlew assembleRelease -x lint` (set `GRADLE_USER_HOME` and `ANDROID_HOME` to a drive with space).
-5. Copy `app\build\outputs\apk\release\app-release.apk` to `downloads/Sunaan.apk`.
+5. Upload `app\build\outputs\apk\release\app-release.apk` to a GitHub release as `Sunaan.apk`.
+
+Keep `app/android/app/debug.keystore`: updates only install over the old app when signed with the same key.
+
+## Windows app
+
+The app lives in `desktop/` (Tauri), and its screens in `web/src/desktop/`. It needs Rust and the Visual Studio C++ build tools.
+
+```bash
+cd web && npm run dev:desktop      # the screens in a browser, using the local server
+cd desktop/src-tauri && npx @tauri-apps/cli@2 build
+```
+
+Upload the installer to a GitHub release as `Sunaan-Setup.exe`. Compiling needs about 3 GB of free memory; `CARGO_BUILD_JOBS=1` helps.
+
+## License
+
+GPL-3.0, because the Android app includes NewPipeExtractor.

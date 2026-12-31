@@ -6,6 +6,7 @@ import { dispatch, player } from '../lib/player';
 import { SHELVES, fetchShelf } from '../lib/shelves';
 import { haptic, ui } from '../lib/ui';
 import { Art } from './Art';
+import { GetApp } from './GetApp';
 import { Icon } from './Icon';
 
 const greeting = () => {
@@ -56,6 +57,8 @@ export default function Home({ onOpenLibrary }: { onOpenLibrary: () => void }) {
       {SHELVES.map((s) => (
         <RemoteShelf key={s.q} title={s.title} q={s.q} />
       ))}
+
+      <GetApp />
 
       {!playlists.length && !dl.length && (
         <button className="glass hint" onClick={onOpenLibrary}>
