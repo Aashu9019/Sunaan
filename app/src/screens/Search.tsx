@@ -5,8 +5,8 @@ import { FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
 import TrackRow from '../components/TrackRow';
 import { Glass, Icon, IconBtn, Pulse, Skeleton, Tap } from '../components/ui';
 import { dispatch } from '../lib/player';
-import { getJSON } from '../lib/server';
 import type { Track } from '../lib/types';
+import { search, suggest } from '../lib/youtube';
 import { c } from '../theme';
 import { s as home } from './Home';
 
@@ -43,7 +43,7 @@ export default function Search() {
     const my = ++seq.current;
     setLoading(true);
     const t = setTimeout(async () => {
-      const r = await getJSON<Track[]>(`/api/search?q=${encodeURIComponent(query)}`, []);
+      const r = await search(query);
       if (my !== seq.current) return; // a newer search started
       setResults(r);
       setLoading(false);
@@ -54,7 +54,7 @@ export default function Search() {
   useEffect(() => {
     const query = q.trim();
     if (!query) return setSuggestions([]);
-    const t = setTimeout(() => getJSON<string[]>(`/api/suggest?q=${encodeURIComponent(query)}`, []).then(setSuggestions), 120);
+    const t = setTimeout(() => suggest(query).then(setSuggestions), 120);
     return () => clearTimeout(t);
   }, [q]);
 

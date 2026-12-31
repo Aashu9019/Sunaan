@@ -71,7 +71,7 @@ export function ActionSheet() {
   );
 
   return (
-    <View style={StyleSheet.absoluteFill}>
+    <View style={[StyleSheet.absoluteFill, { zIndex: 30 }]}>
       <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(140)} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.45)' }]}>
         <Pressable style={{ flex: 1 }} onPress={close} />
       </Animated.View>

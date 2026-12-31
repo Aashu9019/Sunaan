@@ -1,6 +1,8 @@
 import { requireOptionalNativeModule } from 'expo';
 import { AppRegistry } from 'react-native';
-import { api, timedFetch } from './server';
+import * as music from './music';
+import { api, getJSON, timedFetch } from './server';
+import type { Track } from './types';
 
 type Native = {
   url(id: string): string;
@@ -10,6 +12,18 @@ type Native = {
 
 // Android: songs come straight from YouTube to this phone (modules/youtube). Anywhere else: our server.
 const native = requireOptionalNativeModule<Native>('SunaanYoutube');
+
+// True when listening alone needs no server at all: only rooms and shared playlists use one.
+export const direct = Boolean(native);
+
+const server = {
+  search: (q: string) => getJSON<Track[]>(`/api/search?q=${encodeURIComponent(q)}`, []),
+  related: (id: string) => getJSON<Track[]>(`/api/related/${id}`, []),
+  suggest: (q: string) => getJSON<string[]>(`/api/suggest?q=${encodeURIComponent(q)}`, []),
+};
+export const search = (q: string) => (direct ? music.search(q).catch(() => []) : server.search(q));
+export const related = (id: string) => (direct ? music.related(id).catch(() => []) : server.related(id));
+export const suggest = (q: string) => (direct ? music.suggest(q).catch(() => []) : server.suggest(q));
 
 export const songUrl = (id: string) => native?.url(id) ?? api(`/api/stream/${id}`);
 

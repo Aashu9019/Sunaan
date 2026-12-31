@@ -41,7 +41,6 @@ const healthy = (base: string, wait: number) =>
 export async function initServer() {
   const [base, token] = await Promise.all([AsyncStorage.getItem('sunaan:base'), AsyncStorage.getItem('sunaan:token')]);
   conn.set({ base: base || '', token: token || '' });
-  await connect();
 }
 
 let connecting: Promise<void> | null = null;

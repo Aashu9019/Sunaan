@@ -4,9 +4,10 @@ import { Art, Eq, Glass, Icon, Pulse, Skeleton, Tap } from '../components/ui';
 import { history } from '../lib/history';
 import { library } from '../lib/library';
 import { dispatch } from '../lib/player';
-import { conn, getJSON } from '../lib/server';
+import { conn } from '../lib/server';
 import { artOf, type Track } from '../lib/types';
 import { tick, ui } from '../lib/ui';
+import { direct, search } from '../lib/youtube';
 import { c } from '../theme';
 
 const SHELVES = [
@@ -77,13 +78,21 @@ export default function Home() {
 
 function RemoteShelf({ title, q }: { title: string; q: string }) {
   const [items, setItems] = useState<Track[] | null>(null);
-  const status = conn.pick((s) => s.status);
+  const status = conn.pick((s) => (direct ? 'ok' : s.status));
   useEffect(() => {
     if (status !== 'ok' || items?.length) return; // the server may still be waking up
     let alive = true;
-    getJSON<Track[]>(`/api/search?q=${encodeURIComponent(q)}`, []).then((r) => alive && setItems(r.slice(0, 15)));
+    let again: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      const r = await search(q);
+      if (!alive) return;
+      setItems(r.slice(0, 15));
+      if (!r.length) again = setTimeout(load, 15000); // no signal yet
+    };
+    void load();
     return () => {
       alive = false;
+      clearTimeout(again);
     };
   }, [q, status]);
   if (status === 'offline' ? !items?.length : items && !items.length) return null;

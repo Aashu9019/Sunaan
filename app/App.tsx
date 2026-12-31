@@ -2,10 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as NavigationBar from 'expo-navigation-bar';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, { Easing, FadeIn, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import KeyForm from './src/components/KeyForm';
 import { ActionSheet, AskModal, Toast } from './src/components/Overlays';
 import { FullPlayer, MiniPlayer } from './src/components/Player';
 import { Backdrop, Glass, Icon, Tap, type IconName } from './src/components/ui';
@@ -13,8 +14,9 @@ import { loadHistory } from './src/lib/history';
 import { loadLibrary } from './src/lib/library';
 import { initPlayer, player } from './src/lib/player';
 import { joinRoom, roomStore } from './src/lib/room';
-import { conn, connect, initServer, unlock } from './src/lib/server';
+import { conn, connect, initServer } from './src/lib/server';
 import { tick, ui } from './src/lib/ui';
+import { direct } from './src/lib/youtube';
 import Home from './src/screens/Home';
 import Library from './src/screens/Library';
 import Room from './src/screens/Room';
@@ -37,8 +39,11 @@ export default function App() {
     (async () => {
       await Promise.all([loadLibrary(), loadHistory(), initPlayer()]);
       setReady(true);
+      if (roomStore.get().code) return; // the app was only swiped away: still in the room
       await initServer();
       const [room, name] = await Promise.all([AsyncStorage.getItem('sunaan:room'), AsyncStorage.getItem('sunaan:name')]);
+      if (direct && !(room && name)) return; // nothing needs a server yet
+      await connect();
       if (room && name && conn.get().status === 'ok') joinRoom(room, name);
     })();
     if (Platform.OS === 'android') NavigationBar.setStyle('light');
@@ -68,7 +73,13 @@ function Shell() {
     });
     return () => sub.remove();
   }, []);
-  if (status === 'locked') return <Lock />;
+  // Listening alone needs no server. Reach for it when a shared part of the app is opened.
+  const shared = ui.pick((s) => s.tab === 'library' || s.tab === 'room');
+  useEffect(() => {
+    const now = conn.get().status;
+    if (direct && shared && (now === 'init' || now === 'offline')) void connect();
+  }, [shared]);
+  if (status === 'locked' && !direct) return <Lock />;
   return (
     <View style={{ flex: 1 }}>
       <Ambient />
@@ -120,7 +131,7 @@ function Dock({ status }: { status: string }) {
 
   return (
     <View style={[st.dock, { bottom: Math.max(insets.bottom, 12) + 8 }]} pointerEvents="box-none">
-      {(status === 'finding' || status === 'offline') && <Banner status={status} />}
+      {!direct && (status === 'finding' || status === 'offline') && <Banner status={status} />}
       <MiniPlayer />
       <Glass strong radius={31} style={st.tabs}>
         <View style={{ flex: 1, flexDirection: 'row' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
@@ -160,35 +171,11 @@ function Banner({ status }: { status: 'finding' | 'offline' }) {
 }
 
 function Lock() {
-  const [key, setKey] = useState('');
-  const [bad, setBad] = useState(false);
-  const submit = async () => {
-    if (!(await unlock(key))) setBad(true);
-  };
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
       <Ambient />
       <Animated.View entering={FadeIn.duration(240)} style={{ width: '100%', maxWidth: 360 }}>
-        <Glass strong radius={28} style={{ padding: 24, gap: 14, alignItems: 'center' }}>
-          <Text style={{ color: c.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.6 }}>Sunaan</Text>
-          <TextInput
-            value={key}
-            onChangeText={(t) => {
-              setKey(t);
-              setBad(false);
-            }}
-            onSubmitEditing={submit}
-            placeholder="Group key"
-            placeholderTextColor={c.muted}
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={[st.field, bad && { borderColor: c.danger }]}
-          />
-          <Tap onPress={submit} style={st.enter}>
-            <Text style={{ color: c.accentInk, fontWeight: '800', fontSize: 16 }}>Enter</Text>
-          </Tap>
-        </Glass>
+        <KeyForm title="Sunaan" />
       </Animated.View>
     </View>
   );
@@ -202,6 +189,4 @@ const st = StyleSheet.create({
   pill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 99, backgroundColor: 'rgba(255,255,255,0.13)' },
   badge: { position: 'absolute', top: 10, right: '30%', width: 8, height: 8, borderRadius: 4, backgroundColor: c.accent },
   banner: { alignSelf: 'center' },
-  field: { width: '100%', height: 50, borderRadius: 14, paddingHorizontal: 15, color: c.text, fontSize: 16, backgroundColor: c.fill, borderWidth: 1, borderColor: 'transparent' },
-  enter: { width: '100%', height: 48, borderRadius: 99, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
 });

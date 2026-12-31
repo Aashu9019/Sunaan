@@ -2,12 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAudioPlaylist, requestNotificationPermissionsAsync, setAudioModeAsync, type AudioPlaylist, type AudioPlaylistStatus } from 'expo-audio';
 import { pushHistory } from './history';
 import { localUri } from './library';
-import { getJSON } from './server';
 import { toast } from './ui';
 import { createStore } from './store';
 import { createSync } from './sync';
 import { artOf, type Track } from './types';
-import { keepRunning, prepareSongs, songProblem, songUrl } from './youtube';
+import { keepRunning, prepareSongs, related, songProblem, songUrl } from './youtube';
 
 // Playback runs on expo-audio's native playlist: it keeps playing with the screen off,
 // moves to the next song by itself, and shows controls in the notification / lock screen.
@@ -65,6 +64,9 @@ const loopMode = (r: string) => (r === 'one' ? 'single' : r === 'all' ? 'all' : 
 export const appVolume = { get: () => pl?.volume ?? 1, set: (v: number) => void (pl.volume = v) };
 
 export async function initPlayer() {
+  // Swiping the app away closes the screen, but the music and this code live on. Coming back must
+  // pick up the same player: a second one would play over the first.
+  if (pl as AudioPlaylist | undefined) return;
   await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'doNotMix' });
   requestNotificationPermissionsAsync().catch(() => {}); // Android 13+: needed for the media notification
   build([]);
@@ -75,7 +77,14 @@ export async function initPlayer() {
 
 function build(queue: Track[]) {
   const volume = pl?.volume;
-  pl?.destroy();
+  if (pl) {
+    // destroy() alone only drops the lock screen controls: the song would keep playing
+    pl.removeAllListeners('playlistStatusUpdate');
+    pl.removeAllListeners('trackChanged');
+    pl.pause();
+    pl.destroy();
+    pl.release();
+  }
   pl = createAudioPlaylist({ sources: queue.map(source), updateInterval: 500, loop: loopMode(player.get().repeat) });
   if (volume != null) pl.volume = volume;
   pl.addListener('playlistStatusUpdate', onStatus);
@@ -251,7 +260,7 @@ async function extendQueue() {
   if (!cur || !autoplay || extending === cur.id) return false;
   extending = cur.id;
   try {
-    const items = await getJSON<Track[]>(`/api/related/${cur.id}`, []);
+    const items = await related(cur.id);
     const have = new Set(player.get().queue.map((t) => t.id));
     const more = items.filter((t) => !have.has(t.id)).slice(0, 15);
     if (!more.length) return false;

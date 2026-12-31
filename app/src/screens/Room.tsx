@@ -1,15 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useState } from 'react';
-import { ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import KeyForm from '../components/KeyForm';
 import { Glass, Icon, Tap } from '../components/ui';
 import { joinRoom, leaveRoom, randomCode, roomStore } from '../lib/room';
-import { WEB } from '../lib/server';
+import { conn, connect, WEB } from '../lib/server';
 import { toast } from '../lib/ui';
 import { c } from '../theme';
 import { s as home } from './Home';
 
 export default function Room() {
   const { code, members, connected } = roomStore.use();
+  const status = conn.pick((s) => s.status);
   const [name, setName] = useState('');
   const [joinCode, setJoinCode] = useState('');
 
@@ -56,6 +58,23 @@ export default function Room() {
             </View>
           ))}
         </View>
+      </ScrollView>
+    );
+
+  if (status !== 'ok')
+    return (
+      <ScrollView contentContainerStyle={home.page} keyboardShouldPersistTaps="handled">
+        <Text style={home.h1}>Together</Text>
+        {status === 'locked' ? (
+          <KeyForm title="Join in" />
+        ) : (
+          <Tap onPress={() => status === 'offline' && connect()}>
+            <Glass style={{ padding: 24, gap: 12, alignItems: 'center' }}>
+              {status === 'offline' ? <Icon name="cloud-offline-outline" size={24} color={c.muted} /> : <ActivityIndicator color={c.accent} />}
+              <Text style={{ color: c.text, fontWeight: '600' }}>{status === 'offline' ? 'Tap to retry' : 'Connecting'}</Text>
+            </Glass>
+          </Tap>
+        )}
       </ScrollView>
     );
 
