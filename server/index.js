@@ -388,6 +388,70 @@ async function ytdlpUrl(id, clients, useCookies = true) {
   return String(stdout).trim().split('\n')[0];
 }
 
+// The quick way: ask YouTube the way its Vision Pro app does. No account, no yt-dlp, a fraction of a
+// second instead of ~30. Same request as the Android and desktop apps make. YouTube may refuse it
+// from a cloud address, so after three refusals in a row leave it alone for ten minutes.
+const VISION = {
+  client: {
+    clientName: 'VISIONOS', clientVersion: '1.04', clientScreen: 'WATCH', platform: 'MOBILE',
+    deviceMake: 'Apple', deviceModel: 'RealityDevice17,1', osName: 'visionOS', osVersion: '26.6.0.23O770',
+    hl: 'en', gl: 'US', utcOffsetMinutes: 0,
+  },
+  request: { internalExperimentFlags: [], useSsl: true },
+  user: { lockedSafetyMode: false },
+};
+const askVision = async (url, body) => {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': 'com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)',
+      'x-goog-api-format-version': '2',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+};
+let visitor = '';
+let quickMisses = 0;
+let quickOffUntil = 0;
+
+async function quickUrl(id) {
+  if (Date.now() < quickOffUntil) throw new Error('quick way is resting');
+  const began = Date.now();
+  try {
+    visitor ||= (await askVision('https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false', { context: VISION })).responseContext?.visitorData || '';
+    const cpn = crypto.randomBytes(12).toString('base64url');
+    const p = await askVision(`https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false&t=${crypto.randomBytes(9).toString('base64url')}&id=${id}`, {
+      context: { ...VISION, client: { ...VISION.client, visitorData: visitor } },
+      videoId: id, cpn, contentCheckOk: true, racyCheckOk: true,
+    });
+    if (p.playabilityStatus?.status !== 'OK') throw new Error(p.playabilityStatus?.reason || 'refused');
+    const best = (p.streamingData?.adaptiveFormats || [])
+      .filter((f) => f.url && f.mimeType?.startsWith('audio/mp4') && (!f.audioTrack || f.audioTrack.audioIsDefault))
+      .sort((a, b) => b.bitrate - a.bitrate)[0];
+    if (!best) throw new Error('no audio');
+    const url = `${best.url}&cpn=${cpn}`;
+    const probe = await fetch(url, { headers: { range: 'bytes=1048576-1048577' }, signal: AbortSignal.timeout(8000) });
+    if (!probe.ok && probe.status !== 416) throw new Error(`song HTTP ${probe.status}`);
+    quickMisses = 0;
+    cookieInfo.quick = `ok ${Date.now() - began}ms`;
+    return url;
+  } catch (e) {
+    visitor = '';
+    cookieInfo.quick = `failed: ${String(e.message).slice(0, 80)}`;
+    if (++quickMisses >= 3) {
+      quickMisses = 0;
+      quickOffUntil = Date.now() + 10 * 60e3;
+    }
+    throw e;
+  }
+}
+// So /api/cookies says whether the quick way works from wherever this runs.
+setTimeout(() => quickUrl('dQw4w9WgXcQ').catch(() => {}), 3000).unref();
+
 // YouTube Music / iOS client URLs only serve the first ~1MB without a PO token, so yt-dlp
 // is the one method that returns full songs. Kept as a list so more can be added.
 // Each YouTube client is challenged differently, especially on cloud IPs, so try a few in turn.
@@ -451,13 +515,15 @@ function resolveUrl(id, urgent = true) {
     if (i > 0) jobs.unshift(...jobs.splice(i, 1));
     return c.p;
   }
-  const p = new Promise((resolve, reject) => {
-    const job = { id, resolve, reject };
-    urgent ? jobs.unshift(job) : jobs.push(job);
-  });
+  const slow = () =>
+    new Promise((resolve, reject) => {
+      const job = { id, resolve, reject };
+      urgent ? jobs.unshift(job) : jobs.push(job);
+      pump();
+    });
+  const p = quickUrl(id).catch(slow);
   urlCache.set(id, { at: Date.now(), p });
   p.catch(() => urlCache.delete(id));
-  pump();
   return p;
 }
 
@@ -644,6 +710,7 @@ const rooms = new Map();
 // reports it has buffered that spot (or WAIT_MAX passes), then all start LEAD_MS later together.
 // Without this, slow phones start late and spend the song jumping to catch up.
 const WAIT_MAX = 8000;
+const GRACE_MS = 6000; // how long the first device that is ready waits for the others
 const LEAD_MS = 600; // longer than a slow phone's delay in hearing about it
 
 // only accept artwork from YouTube's own image hosts
@@ -673,6 +740,8 @@ function startAt(r, index, at = 0) {
   r.waiting = new Set(r.members.keys());
   const seq = r.seq;
   clearTimeout(r.waitTimer);
+  clearTimeout(r.graceTimer);
+  r.graceTimer = null;
   // The clock for slow phones starts only once the song is unlocked, which can take half a minute.
   // Before, the room left without anyone who had to stream it.
   const id = r.queue[index]?.id;
@@ -753,7 +822,10 @@ io.on('connection', (socket) => {
     const r = room;
     if (!r?.waiting || seq !== r.seq) return;
     r.waiting.delete(socket.id);
-    if (!r.waiting.size) release(r, r.seq);
+    if (!r.waiting.size) return release(r, seq);
+    // Phones and the desktop app get songs themselves, so they can be ready long before a browser that
+    // needs this server to unlock the song. Give the rest a moment; whoever is later joins in sync.
+    r.graceTimer ??= setTimeout(() => release(r, seq), GRACE_MS);
   });
 
   socket.on('control', async (a) => {

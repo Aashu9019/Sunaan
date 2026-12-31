@@ -16,7 +16,7 @@ execSync('npx tsc -b && npx vite build --base=/sunaan/ --outDir=dist-portfolio -
   cwd: web,
   stdio: 'inherit',
   // Best first. The last one is used until another answers.
-  env: { ...process.env, VITE_SERVERS: 'https://sunaan-api.aashutoshbhattarai.com.np,https://groove-0flt.onrender.com' },
+  env: { ...process.env, VITE_SERVERS: 'https://groove-0flt.onrender.com' },
 });
 fs.rmSync(out, { recursive: true, force: true }); // only ever holds this build
 fs.cpSync(path.join(web, 'dist-portfolio'), out, { recursive: true });

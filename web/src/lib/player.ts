@@ -411,7 +411,8 @@ audio.addEventListener('error', () => {
     retryFor = loadedId;
     retries = 0;
   }
-  if (!objectUrl && navigator.onLine && retries < 3) {
+  // Everyone else in a room is already playing, so keep at it there: the server can need a while.
+  if (!objectUrl && navigator.onLine && retries < (room ? 12 : 3)) {
     retries++;
     const id = loadedId;
     const at = audio.currentTime;
@@ -424,7 +425,7 @@ audio.addEventListener('error', () => {
         phase = '';
         void syncRoom();
       } else play();
-    }, 700 * retries);
+    }, Math.min(5000, 700 * retries));
     return;
   }
   if (!navigator.onLine) return player.set({ error: 'Offline', buffering: false });
